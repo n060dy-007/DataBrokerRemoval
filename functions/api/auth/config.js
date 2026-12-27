@@ -1,15 +1,11 @@
-import {
-  handleGetUserConfig,
-  handleOptionsDisallowed,
-  handlePutUserConfig,
-} from '../../_lib/hubAuth.js';
+import { auth, handleOptionsDisallowed } from '../../_lib/site.js';
 
 export function onRequestGet({ request, env }) {
-  return handleGetUserConfig(request, env);
+  return auth.handleGetUserConfig(request, env);
 }
 
 export function onRequestPut({ request, env }) {
-  return handlePutUserConfig(request, env);
+  return auth.handlePutUserConfig(request, env);
 }
 
 export function onRequestOptions({ request }) {

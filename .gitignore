@@ -26,3 +26,11 @@ dist-ssr
 .vite
 .npm-cache/
 dist/
+
+# Environment & local Cloudflare state
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.wrangler/

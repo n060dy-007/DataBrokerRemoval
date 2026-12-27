@@ -1,3 +1,4 @@
+// GENERATED from login-profile-hub/packages/pages-auth/hubAuth.js. Do not edit here; edit the hub copy and run: npm run sites:sync-auth
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
 const FLOW_TTL_SECONDS = 600;
 const LOGIN_RL_LIMIT = 30;
@@ -7,13 +8,10 @@ const CONFIG_WRITE_RL_WINDOW_SEC = 5 * 60;
 const MAX_CONFIG_BODY_BYTES = 48 * 1024;
 const MAX_UPSTREAM_JSON_BYTES = 128 * 1024;
 const MAX_JSON_DEPTH = 16;
-const MAX_ACTIVITY_ENTRIES = 100;
+const SESSION_ENVELOPE_VERSION = 'v1';
 const CSRF_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DEFAULT_SCOPES = 'openid profile email groups sites offline_access';
-const DEFAULT_SITE_SLUG = 'd4t4';
-const COOKIE_PREFIX = 'd4t4';
-const RL_PREFIX = 'd4t4:rl';
 const MFA_AMR_VALUES = new Set([
   'mfa',
   'hwk',
@@ -40,33 +38,7 @@ const REJECTED_UPSTREAM_CTS = [
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const jwksCache = new Map();
-
-export function isLocalDevRequest(request) {
-  try {
-    const u = new URL(request.url);
-    return (
-      u.protocol === 'http:' &&
-      (u.hostname === 'localhost' || u.hostname === '127.0.0.1')
-    );
-  } catch (err) {
-    return !err;
-  }
-}
-
-export function cookieNames(isDev) {
-  if (isDev) {
-    return {
-      flow: `${COOKIE_PREFIX}-oidc`,
-      session: `${COOKIE_PREFIX}-hub`,
-      csrf: `${COOKIE_PREFIX}-csrf`,
-    };
-  }
-  return {
-    flow: `__Host-${COOKIE_PREFIX}-oidc`,
-    session: `__Host-${COOKIE_PREFIX}-hub`,
-    csrf: `__Host-${COOKIE_PREFIX}-csrf`,
-  };
-}
+const sessionKeyCache = new Map();
 
 function bytesToBase64Url(bytes) {
   let bin = '';
@@ -158,6 +130,18 @@ function requestIdFrom(request) {
   const ray = request.headers.get('CF-Ray');
   if (ray && ray.trim()) return ray.trim().slice(0, 64);
   return crypto.randomUUID();
+}
+
+function isLocalDevRequest(request) {
+  try {
+    const u = new URL(request.url);
+    return (
+      u.protocol === 'http:' &&
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1')
+    );
+  } catch (err) {
+    return !err;
+  }
 }
 
 export function apiSecurityHeaders(request, extra = {}) {
@@ -268,50 +252,13 @@ export function hasForbiddenKeys(value, depth = 0) {
   return false;
 }
 
-function findUnknownKeys(obj, allowed) {
+export function findUnknownKeys(obj, allowed) {
   const allowedSet = new Set(allowed);
   return Object.keys(obj).filter((k) => !allowedSet.has(k));
 }
 
-function isPlainObject(v) {
+export function isPlainObject(v) {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
-}
-
-function normalizeVaultSettings(raw) {
-  if (!isPlainObject(raw)) return { ok: false, error: 'invalid_settings' };
-  const out = {};
-  if (raw.progress !== undefined) {
-    if (!isPlainObject(raw.progress)) return { ok: false, error: 'invalid_progress' };
-    out.progress = raw.progress;
-  }
-  if (raw.notes !== undefined) {
-    if (!isPlainObject(raw.notes)) return { ok: false, error: 'invalid_notes' };
-    out.notes = raw.notes;
-  }
-  if (raw.userInfo !== undefined) {
-    if (!isPlainObject(raw.userInfo)) return { ok: false, error: 'invalid_user_info' };
-    const info = {};
-    for (const field of ['fullName', 'email', 'phone', 'address', 'city', 'state']) {
-      if (raw.userInfo[field] !== undefined) {
-        if (typeof raw.userInfo[field] !== 'string') return { ok: false, error: 'invalid_user_info' };
-        info[field] = raw.userInfo[field].slice(0, 200);
-      }
-    }
-    out.userInfo = info;
-  }
-  if (raw.activityLog !== undefined) {
-    if (!Array.isArray(raw.activityLog)) return { ok: false, error: 'invalid_activity_log' };
-    out.activityLog = raw.activityLog.slice(0, MAX_ACTIVITY_ENTRIES);
-  }
-  if (raw.preferences !== undefined) {
-    if (!isPlainObject(raw.preferences)) return { ok: false, error: 'invalid_preferences' };
-    out.preferences = raw.preferences;
-  }
-  const unknown = findUnknownKeys(raw, ['progress', 'notes', 'userInfo', 'activityLog', 'preferences']);
-  if (unknown.length > 0) {
-    return { ok: false, error: 'unexpected_settings_fields', fields: unknown };
-  }
-  return { ok: true, settings: out };
 }
 
 export async function safeHubFetch(url, opts = {}) {
@@ -345,13 +292,13 @@ async function readBoundedBytes(res, maxBytes) {
     const declared = Number(declaredRaw);
     if (Number.isFinite(declared) && declared > maxBytes) {
       await res.body?.cancel().catch(() => undefined);
-      throw new Error('Upstream response too large.');
+      throw new Error('Response too large.');
     }
   }
   if (!res.body) {
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.byteLength > maxBytes) {
-      throw new Error('Upstream response too large.');
+      throw new Error('Response too large.');
     }
     return bytes;
   }
@@ -366,7 +313,7 @@ async function readBoundedBytes(res, maxBytes) {
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        throw new Error('Upstream response too large.');
+        throw new Error('Response too large.');
       }
       chunks.push(value);
     }
@@ -396,7 +343,7 @@ export async function readBoundedJson(res, maxBytes = MAX_UPSTREAM_JSON_BYTES) {
   return parsed;
 }
 
-async function readBoundedRequestJson(request, maxBytes = MAX_CONFIG_BODY_BYTES) {
+export async function readBoundedRequestJson(request, maxBytes = MAX_CONFIG_BODY_BYTES) {
   const ct = (request.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
   if (ct !== 'application/json') {
     return { ok: false, status: 415, error: 'unsupported_media_type' };
@@ -422,11 +369,11 @@ async function readBoundedRequestJson(request, maxBytes = MAX_CONFIG_BODY_BYTES)
   return { ok: true, data: parsed };
 }
 
-function getClientIp(request) {
+export function getClientIp(request) {
   return (request.headers.get('CF-Connecting-IP') || '').trim().slice(0, 64) || 'unknown';
 }
 
-async function checkKvRateLimit(kv, keyPrefix, identifier, limit, windowSec, nowMs) {
+export async function checkKvRateLimit(kv, keyPrefix, identifier, limit, windowSec, nowMs = Date.now()) {
   if (!kv) return { allowed: true, retryAfter: 0 };
   const bucket = Math.floor(nowMs / (windowSec * 1000));
   const idHash = (await sha256Hex(identifier)).slice(0, 24);
@@ -449,20 +396,7 @@ async function deleteKv(kv, key) {
   await kv.put(key, '', { expirationTtl: 60 }).catch(() => undefined);
 }
 
-function ensureCsrfCookie(request, isDev) {
-  const names = cookieNames(isDev);
-  const existing = parseCookieValue(request.headers.get('Cookie'), names.csrf);
-  if (CSRF_TOKEN_RE.test(existing)) {
-    return { token: existing, setCookie: null };
-  }
-  const token = randomBase64Url(32);
-  return {
-    token,
-    setCookie: buildCookieHeader(names.csrf, token, SESSION_TTL_SECONDS, isDev),
-  };
-}
-
-function isSameOriginHeader(request) {
+export function isSameOriginHeader(request) {
   const reqOrigin = new URL(request.url).origin;
   const originHeader = request.headers.get('Origin');
   const fetchSite = (request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
@@ -476,12 +410,11 @@ function isSameOriginHeader(request) {
   return fetchSite === 'same-origin';
 }
 
-export async function verifyMutationCsrf(request, isDev) {
+export async function verifyMutationCsrf(request, isDev, csrfCookieName) {
   if (!isSameOriginHeader(request)) {
     return { ok: false, error: 'origin_mismatch' };
   }
-  const names = cookieNames(isDev);
-  const cookieToken = parseCookieValue(request.headers.get('Cookie'), names.csrf);
+  const cookieToken = parseCookieValue(request.headers.get('Cookie'), csrfCookieName);
   const headerToken = (request.headers.get('X-CSRF-Token') || '').trim();
   if (
     !CSRF_TOKEN_RE.test(cookieToken) ||
@@ -491,6 +424,74 @@ export async function verifyMutationCsrf(request, isDev) {
     return { ok: false, error: 'csrf_invalid' };
   }
   return { ok: true };
+}
+
+function parseSessionKeyBytes(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || !/^[A-Za-z0-9_-]{43,44}$/.test(trimmed)) return null;
+  try {
+    const bytes = base64UrlToBytes(trimmed);
+    return bytes.byteLength === 32 ? bytes : null;
+  } catch (err) {
+    return err ? null : null;
+  }
+}
+
+function hasValidSessionEncKey(env) {
+  return Boolean(parseSessionKeyBytes(env?.SESSION_ENC_KEY));
+}
+
+async function getSessionCryptoKey(env) {
+  const raw = String(env?.SESSION_ENC_KEY || '').trim();
+  const keyBytes = parseSessionKeyBytes(raw);
+  if (!keyBytes) return null;
+  const cacheId = await sha256Hex(raw);
+  const cached = sessionKeyCache.get(cacheId);
+  if (cached) return cached;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+  if (sessionKeyCache.size > 8) sessionKeyCache.clear();
+  sessionKeyCache.set(cacheId, key);
+  return key;
+}
+
+async function sealSession(env, kvKey, obj) {
+  const key = await getSessionCryptoKey(env);
+  if (!key) throw new Error('SESSION_ENC_KEY is missing or invalid.');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: enc.encode(kvKey) },
+    key,
+    enc.encode(JSON.stringify(obj)),
+  );
+  return `${SESSION_ENVELOPE_VERSION}.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(ct))}`;
+}
+
+async function openSession(env, kvKey, raw) {
+  if (typeof raw !== 'string') return null;
+  const parts = raw.split('.');
+  if (parts.length !== 3 || parts[0] !== SESSION_ENVELOPE_VERSION) return null;
+  const key = await getSessionCryptoKey(env);
+  if (!key) return null;
+  try {
+    const iv = base64UrlToBytes(parts[1]);
+    if (iv.byteLength !== 12) return null;
+    const ct = base64UrlToBytes(parts[2]);
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(kvKey) },
+      key,
+      ct,
+    );
+    const parsed = JSON.parse(dec.decode(new Uint8Array(pt)));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch (err) {
+    return err ? null : null;
+  }
 }
 
 async function fetchJwksKeys(issuer, opts = {}) {
@@ -661,740 +662,803 @@ function sanitizeDecisionForClient(decision, issuerOrigin) {
   };
 }
 
-async function verifyAccessToken(env, accessToken, ip, opts = {}) {
+function normalizeConfigPayload(data, fallbackError, targetVersion) {
+  return {
+    ok: true,
+    version: Number(data?.version || 0),
+    archivedVersion: data?.archivedVersion ?? data?.archived_version ?? null,
+    ...(targetVersion !== undefined
+      ? {
+          restoredFromVersion: Number(
+            data?.restoredFromVersion ?? data?.restored_from_version ?? targetVersion,
+          ),
+        }
+      : {}),
+    sha256: data?.sha256 || null,
+    changeSummary: data?.changeSummary || data?.change_summary || '',
+    updatedAt: data?.updatedAt || data?.updated_at || null,
+    settings: data?.settings && typeof data.settings === 'object' ? data.settings : {},
+    error: fallbackError,
+  };
+}
+
+function statusForConfigError(errCode, fallback = 400) {
+  if (errCode === 'version_conflict') return 409;
+  if (errCode === 'archive_not_found') return 404;
+  return fallback;
+}
+
+function hubConfigClient(env, accessToken, siteSlug, opts = {}) {
   const isDev = Boolean(opts.isDev);
-  const siteSlug = (env.AUTH_HUB_SITE_SLUG || DEFAULT_SITE_SLUG).trim();
-  if (env.AUTH_HUB && typeof env.AUTH_HUB.verifyRequest === 'function') {
-    try {
-      return await env.AUTH_HUB.verifyRequest({
-        siteSlug,
-        oidcBearerToken: accessToken,
-        ip,
-      });
-    } catch (err) {
-      return anonymousDecision(err ? 'rpc_error' : 'rpc_error');
-    }
-  }
   const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  if (!issuer) return anonymousDecision('unconfigured');
-  try {
-    const res = await safeHubFetch(`${issuer}/oauth2/userinfo`, {
-      isDev,
-      fetchImpl: opts.fetchImpl,
-      timeoutMs: 4000,
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!res.ok) return anonymousDecision('invalid_token');
-    const info = await readBoundedJson(res, 64 * 1024);
-    const sub = typeof info?.sub === 'string' ? info.sub : '';
-    const email = typeof info?.email === 'string' ? info.email : '';
-    if (!sub || !email) return anonymousDecision('invalid_userinfo');
-    const roles = info?.roles && typeof info.roles === 'object' ? info.roles : {};
-    const rawRole = roles[siteSlug];
-    const siteRole =
-      rawRole === 'viewer' || rawRole === 'member' || rawRole === 'editor' || rawRole === 'admin'
-        ? rawRole
-        : null;
-    return {
-      authenticated: true,
-      principalType: 'user',
-      user: {
-        id: sub,
-        email,
-        emailVerified: Boolean(info.email_verified),
-        isAdmin: Boolean(info.is_admin),
-      },
-      profile: {
-        username: typeof info.username === 'string' ? info.username : null,
-        displayName: typeof info.name === 'string' ? info.name : email.split('@')[0] || email,
-        avatarUrl: typeof info.picture === 'string' ? info.picture : null,
-      },
-      siteRole,
-      groups: Array.isArray(info.groups) ? info.groups.filter((g) => typeof g === 'string') : [],
-      amr: Array.isArray(info.amr) ? info.amr.filter((a) => typeof a === 'string') : [],
-    };
-  } catch (err) {
-    return anonymousDecision(err ? 'userinfo_error' : 'userinfo_error');
-  }
-}
+  const rpc = env.AUTH_HUB;
 
-export async function startHubLogin(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const nowMs = opts.nowMs || Date.now();
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
-  const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
-  if (!issuer || !clientId || !clientSecret) {
-    return redirectResponse(request, 303, '/?auth_error=unconfigured');
-  }
-
-  const rl = await checkKvRateLimit(
-    env.SESSION,
-    `${RL_PREFIX}:login`,
-    getClientIp(request),
-    LOGIN_RL_LIMIT,
-    LOGIN_RL_WINDOW_SEC,
-    nowMs,
-  );
-  if (!rl.allowed) {
-    return jsonResponse(
-      request,
-      { ok: false, error: 'rate_limited' },
-      429,
-      { 'Retry-After': String(rl.retryAfter) },
-    );
-  }
-
-  const reqUrl = new URL(request.url);
-  const next = safeNextPath(reqUrl.searchParams.get('next'), '/');
-  const redirectUri = new URL('/auth/callback', reqUrl.origin).toString();
-  const state = randomBase64Url(24);
-  const verifier = randomBase64Url(32);
-  const nonce = randomBase64Url(24);
-  const challenge = await sha256Base64Url(verifier);
-  const flowCookie = buildCookieHeader(
-    cookieNames(isDev).flow,
-    JSON.stringify({ state, verifier, nonce, next }),
-    FLOW_TTL_SECONDS,
-    isDev,
-  );
-
-  try {
-    const parRes = await safeHubFetch(`${issuer}/oauth2/par`, {
-      method: 'POST',
-      isDev,
-      fetchImpl: opts.fetchImpl,
-      timeoutMs: 4000,
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        redirect_uri: redirectUri,
-        response_type: 'code',
-        scope: DEFAULT_SCOPES,
-        state,
-        nonce,
-        code_challenge: challenge,
-        code_challenge_method: 'S256',
-      }),
-    });
-    if (parRes.ok) {
-      const par = await readBoundedJson(parRes, 16 * 1024);
-      if (typeof par?.request_uri === 'string' && par.request_uri.startsWith('urn:')) {
-        const authorizeUrl = new URL(`${issuer}/oauth2/authorize`);
-        authorizeUrl.searchParams.set('client_id', clientId);
-        authorizeUrl.searchParams.set('request_uri', par.request_uri);
-        return redirectResponse(request, 302, authorizeUrl.toString(), [flowCookie]);
-      }
-    }
-  } catch (err) {
-    console.warn('PAR fallback triggered:', err instanceof Error ? err.message : 'network');
-  }
-
-  const authorizeUrl = new URL(`${issuer}/oauth2/authorize`);
-  authorizeUrl.searchParams.set('client_id', clientId);
-  authorizeUrl.searchParams.set('redirect_uri', redirectUri);
-  authorizeUrl.searchParams.set('response_type', 'code');
-  authorizeUrl.searchParams.set('scope', DEFAULT_SCOPES);
-  authorizeUrl.searchParams.set('state', state);
-  authorizeUrl.searchParams.set('nonce', nonce);
-  authorizeUrl.searchParams.set('code_challenge', challenge);
-  authorizeUrl.searchParams.set('code_challenge_method', 'S256');
-  return redirectResponse(request, 302, authorizeUrl.toString(), [flowCookie]);
-}
-
-export async function handleHubCallback(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const names = cookieNames(isDev);
-  const clearFlow = buildCookieHeader(names.flow, '', 0, isDev);
-  const reqUrl = new URL(request.url);
-
-  if (reqUrl.searchParams.get('error')) {
-    return redirectResponse(request, 303, '/?auth_error=denied', [clearFlow]);
-  }
-  const rawFlow = parseCookieValue(request.headers.get('Cookie'), names.flow);
-  if (!rawFlow) {
-    return redirectResponse(request, 303, '/?auth_error=missing_state', [clearFlow]);
-  }
-
-  let flow;
-  try {
-    flow = JSON.parse(rawFlow);
-  } catch (err) {
-    return redirectResponse(request, 303, err ? '/?auth_error=invalid_state' : '/', [clearFlow]);
-  }
-
-  const code = reqUrl.searchParams.get('code') || '';
-  const state = reqUrl.searchParams.get('state') || '';
-  if (!code || !state || typeof flow?.state !== 'string' || !(await safeEqual(state, flow.state))) {
-    return redirectResponse(request, 303, '/?auth_error=invalid_state', [clearFlow]);
-  }
-
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
-  const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
-  if (!issuer || !clientId || !clientSecret || !env.SESSION) {
-    return redirectResponse(request, 303, '/?auth_error=unconfigured', [clearFlow]);
-  }
-
-  const redirectUri = new URL('/auth/callback', reqUrl.origin).toString();
-  let tokens;
-  try {
-    const tokenRes = await safeHubFetch(`${issuer}/oauth2/token`, {
-      method: 'POST',
+  async function httpJson(path, { method = 'GET', body, expectedVersion } = {}) {
+    if (!issuer) return { ok: false, status: 503, error: 'unconfigured' };
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (expectedVersion !== undefined) headers['If-Match'] = `"v${expectedVersion}"`;
+    const res = await safeHubFetch(`${issuer}${path}`, {
+      method,
       isDev,
       fetchImpl: opts.fetchImpl,
       timeoutMs: 5000,
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: redirectUri,
-        client_id: clientId,
-        client_secret: clientSecret,
-        code_verifier: String(flow.verifier || ''),
-      }),
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-    if (!tokenRes.ok) {
-      return redirectResponse(request, 303, '/?auth_error=token_exchange_failed', [clearFlow]);
+    const data = await readBoundedJson(res, MAX_UPSTREAM_JSON_BYTES);
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        status: res.status || 400,
+        error: data?.error || 'request_failed',
+        currentVersion: data?.current_version,
+      };
     }
-    tokens = await readBoundedJson(tokenRes, 64 * 1024);
-  } catch (err) {
-    console.warn('OIDC token exchange failed:', err instanceof Error ? err.message : 'network');
-    return redirectResponse(request, 303, '/?auth_error=token_exchange_failed', [clearFlow]);
+    return { ok: true, data };
   }
 
-  if (!tokens?.access_token || !tokens?.id_token) {
-    return redirectResponse(request, 303, '/?auth_error=missing_tokens', [clearFlow]);
-  }
-
-  const decision = await verifyAccessToken(env, tokens.access_token, getClientIp(request), {
-    isDev,
-    fetchImpl: opts.fetchImpl,
-  });
-  if (!decision.authenticated || !decision.user?.id) {
-    return redirectResponse(request, 303, '/?auth_error=verification_failed', [clearFlow]);
-  }
-
-  const idCheck = await verifyIdTokenRs256(
-    tokens.id_token,
-    {
-      issuer,
-      clientId,
-      sub: decision.user.id,
-      nonce: String(flow.nonce || ''),
+  return {
+    async get() {
+      if (rpc && typeof rpc.getSiteConfig === 'function') {
+        const res = await rpc.getSiteConfig({ siteSlug, oidcBearerToken: accessToken, scope: 'user' });
+        if (!res?.ok) return { ok: false, status: 502, error: res?.error || 'config_unavailable' };
+        return normalizeConfigPayload(res);
+      }
+      const res = await httpJson('/api/v1/site-config?scope=user');
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status === 503 ? 503 : res.status || 502,
+          error: res.error === 'request_failed' ? 'config_unavailable' : res.error,
+        };
+      }
+      return normalizeConfigPayload(res.data);
     },
-    { isDev, fetchImpl: opts.fetchImpl, jwksKeys: opts.jwksKeys, nowMs: opts.nowMs },
-  );
-  if (!idCheck.ok) {
-    console.warn('OIDC id_token verification rejected:', idCheck.error);
-    return redirectResponse(request, 303, '/?auth_error=invalid_id_token', [clearFlow]);
-  }
 
-  const sessionToken = randomBase64Url(32);
-  const csrfToken = randomBase64Url(32);
-  const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
-  await env.SESSION.put(
-    kvKey,
-    JSON.stringify({
-      accessToken: tokens.access_token,
-      refreshToken: typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined,
-      createdAt: new Date(opts.nowMs || Date.now()).toISOString(),
-    }),
-    { expirationTtl: SESSION_TTL_SECONDS },
-  );
+    async listArchives(limit = 10) {
+      if (rpc && typeof rpc.listSiteConfigArchives === 'function') {
+        const res = await rpc.listSiteConfigArchives({
+          siteSlug,
+          oidcBearerToken: accessToken,
+          scope: 'user',
+          limit,
+        });
+        return res?.ok && Array.isArray(res.archives) ? res.archives : [];
+      }
+      if (!issuer) return [];
+      const res = await httpJson(`/api/v1/site-config/archives?scope=user&limit=${limit}`).catch(() => null);
+      return res?.ok && Array.isArray(res.data?.archives) ? res.data.archives : [];
+    },
 
-  return redirectResponse(request, 303, safeNextPath(flow.next, '/'), [
-    clearFlow,
-    buildCookieHeader(names.session, sessionToken, SESSION_TTL_SECONDS, isDev),
-    buildCookieHeader(names.csrf, csrfToken, SESSION_TTL_SECONDS, isDev),
-  ]);
+    async put({ settings, expectedVersion, changeSummary }) {
+      if (rpc && typeof rpc.updateSiteConfig === 'function') {
+        const res = await rpc.updateSiteConfig({
+          siteSlug,
+          oidcBearerToken: accessToken,
+          scope: 'user',
+          settings,
+          expectedVersion,
+          changeSummary,
+        });
+        if (!res?.ok) {
+          return {
+            ok: false,
+            status: statusForConfigError(res?.error, 400),
+            error: res?.error || 'update_failed',
+            currentVersion: res?.currentVersion,
+          };
+        }
+        return normalizeConfigPayload(res);
+      }
+      const res = await httpJson('/api/v1/site-config?scope=user', {
+        method: 'PUT',
+        expectedVersion,
+        body: { settings, expected_version: expectedVersion, change_summary: changeSummary },
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status || statusForConfigError(res.error, 400),
+          error: res.error === 'request_failed' ? 'update_failed' : res.error,
+          currentVersion: res.currentVersion,
+        };
+      }
+      return normalizeConfigPayload(res.data);
+    },
+
+    async restore({ targetVersion, expectedVersion }) {
+      if (rpc && typeof rpc.restoreSiteConfigArchive === 'function') {
+        const res = await rpc.restoreSiteConfigArchive({
+          siteSlug,
+          oidcBearerToken: accessToken,
+          scope: 'user',
+          targetVersion,
+          expectedVersion,
+        });
+        if (!res?.ok) {
+          return {
+            ok: false,
+            status: statusForConfigError(res?.error, 400),
+            error: res?.error || 'restore_failed',
+            currentVersion: res?.currentVersion,
+          };
+        }
+        return normalizeConfigPayload(res, undefined, targetVersion);
+      }
+      const res = await httpJson(`/api/v1/site-config/archives/${targetVersion}/restore?scope=user`, {
+        method: 'POST',
+        expectedVersion,
+        body: { expected_version: expectedVersion },
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status || statusForConfigError(res.error, 400),
+          error: res.error === 'request_failed' ? 'restore_failed' : res.error,
+          currentVersion: res.currentVersion,
+        };
+      }
+      return normalizeConfigPayload(res.data, undefined, targetVersion);
+    },
+  };
 }
 
-export async function getHubAuth(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const siteSlug = (env.AUTH_HUB_SITE_SLUG || DEFAULT_SITE_SLUG).trim();
-  const ip = getClientIp(request);
+export function createHubAuth(site) {
+  const defaultSiteSlug = String(site?.siteSlug || '').trim();
+  const cookiePrefix = String(site?.cookiePrefix || defaultSiteSlug).trim();
+  const defaultChangeSummary = String(site?.defaultChangeSummary || 'Saved settings');
+  const normalizeSettings =
+    typeof site?.normalizeSettings === 'function'
+      ? site.normalizeSettings
+      : (raw) => (isPlainObject(raw) ? { ok: true, settings: raw } : { ok: false, error: 'invalid_settings' });
+  const rlPrefix = `${cookiePrefix}:rl`;
 
-  const cfAccessJwt = request.headers.get('Cf-Access-Jwt-Assertion');
-  const cfAuthCookie = parseCookieValue(request.headers.get('Cookie'), 'CF_Authorization');
-  if ((cfAccessJwt || cfAuthCookie) && env.AUTH_HUB && typeof env.AUTH_HUB.verifyRequest === 'function') {
-    try {
-      const ztDecision = await env.AUTH_HUB.verifyRequest({
-        siteSlug,
-        cfAccessJwt,
-        cfAuthCookie: cfAuthCookie || null,
-        ip,
-      });
-      if (ztDecision?.authenticated) {
-        return { decision: ztDecision, via: 'zero_trust', accessToken: null, clearCookie: false };
-      }
-    } catch (err) {
-      console.warn('Zero Trust RPC check failed:', err instanceof Error ? err.message : 'rpc');
+  function cookieNames(isDev) {
+    if (isDev) {
+      return {
+        flow: `${cookiePrefix}-oidc`,
+        session: `${cookiePrefix}-hub`,
+        csrf: `${cookiePrefix}-csrf`,
+      };
     }
-  }
-
-  if (!env.SESSION) {
-    return { decision: anonymousDecision('unauthenticated'), via: 'none', accessToken: null, clearCookie: false };
-  }
-
-  const sessionToken = parseCookieValue(request.headers.get('Cookie'), cookieNames(isDev).session);
-  if (!sessionToken || sessionToken.length < 16) {
-    return { decision: anonymousDecision('unauthenticated'), via: 'none', accessToken: null, clearCookie: false };
-  }
-
-  const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
-  const raw = await env.SESSION.get(kvKey).catch(() => null);
-  if (!raw) {
-    return { decision: anonymousDecision('session_expired'), via: 'none', accessToken: null, clearCookie: true };
-  }
-
-  let stored;
-  try {
-    stored = JSON.parse(raw);
-  } catch (err) {
-    await deleteKv(env.SESSION, kvKey);
     return {
-      decision: anonymousDecision(err ? 'session_corrupt' : 'session_corrupt'),
-      via: 'none',
-      accessToken: null,
-      clearCookie: true,
+      flow: `__Host-${cookiePrefix}-oidc`,
+      session: `__Host-${cookiePrefix}-hub`,
+      csrf: `__Host-${cookiePrefix}-csrf`,
     };
   }
 
-  let decision = await verifyAccessToken(env, stored.accessToken, ip, {
-    isDev,
-    fetchImpl: opts.fetchImpl,
-  });
-  if (decision.authenticated) {
-    return { decision, via: 'hub_session', accessToken: stored.accessToken, clearCookie: false };
+  function ensureCsrfCookie(request, isDev) {
+    const names = cookieNames(isDev);
+    const existing = parseCookieValue(request.headers.get('Cookie'), names.csrf);
+    if (CSRF_TOKEN_RE.test(existing)) {
+      return { token: existing, setCookie: null };
+    }
+    const token = randomBase64Url(32);
+    return {
+      token,
+      setCookie: buildCookieHeader(names.csrf, token, SESSION_TTL_SECONDS, isDev),
+    };
   }
 
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
-  const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
-  if (stored.refreshToken && issuer && clientId && clientSecret) {
+  async function verifyAccessToken(env, accessToken, ip, opts = {}) {
+    const isDev = Boolean(opts.isDev);
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim();
+    if (env.AUTH_HUB && typeof env.AUTH_HUB.verifyRequest === 'function') {
+      try {
+        return await env.AUTH_HUB.verifyRequest({
+          siteSlug,
+          oidcBearerToken: accessToken,
+          ip,
+        });
+      } catch (err) {
+        return anonymousDecision(err ? 'rpc_error' : 'rpc_error');
+      }
+    }
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    if (!issuer) return anonymousDecision('unconfigured');
     try {
-      const refRes = await safeHubFetch(`${issuer}/oauth2/token`, {
+      const res = await safeHubFetch(`${issuer}/oauth2/userinfo`, {
+        isDev,
+        fetchImpl: opts.fetchImpl,
+        timeoutMs: 4000,
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) return anonymousDecision('invalid_token');
+      const info = await readBoundedJson(res, 64 * 1024);
+      const sub = typeof info?.sub === 'string' ? info.sub : '';
+      const email = typeof info?.email === 'string' ? info.email : '';
+      if (!sub || !email) return anonymousDecision('invalid_userinfo');
+      const roles = info?.roles && typeof info.roles === 'object' ? info.roles : {};
+      const rawRole = roles[siteSlug];
+      const siteRole =
+        rawRole === 'viewer' || rawRole === 'member' || rawRole === 'editor' || rawRole === 'admin'
+          ? rawRole
+          : null;
+      return {
+        authenticated: true,
+        principalType: 'user',
+        user: {
+          id: sub,
+          email,
+          emailVerified: Boolean(info.email_verified),
+          isAdmin: Boolean(info.is_admin),
+        },
+        profile: {
+          username: typeof info.username === 'string' ? info.username : null,
+          displayName: typeof info.name === 'string' ? info.name : email.split('@')[0] || email,
+          avatarUrl: typeof info.picture === 'string' ? info.picture : null,
+        },
+        siteRole,
+        groups: Array.isArray(info.groups) ? info.groups.filter((g) => typeof g === 'string') : [],
+        amr: Array.isArray(info.amr) ? info.amr.filter((a) => typeof a === 'string') : [],
+      };
+    } catch (err) {
+      return anonymousDecision(err ? 'userinfo_error' : 'userinfo_error');
+    }
+  }
+
+  async function startHubLogin(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const nowMs = opts.nowMs || Date.now();
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
+    const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
+    if (!issuer || !clientId || !clientSecret || !hasValidSessionEncKey(env)) {
+      return redirectResponse(request, 303, '/?auth_error=unconfigured');
+    }
+
+    const rl = await checkKvRateLimit(
+      env.SESSION,
+      `${rlPrefix}:login`,
+      getClientIp(request),
+      LOGIN_RL_LIMIT,
+      LOGIN_RL_WINDOW_SEC,
+      nowMs,
+    );
+    if (!rl.allowed) {
+      return jsonResponse(
+        request,
+        { ok: false, error: 'rate_limited' },
+        429,
+        { 'Retry-After': String(rl.retryAfter) },
+      );
+    }
+
+    const reqUrl = new URL(request.url);
+    const next = safeNextPath(reqUrl.searchParams.get('next'), '/');
+    const redirectUri = new URL('/auth/callback', reqUrl.origin).toString();
+    const state = randomBase64Url(24);
+    const verifier = randomBase64Url(32);
+    const nonce = randomBase64Url(24);
+    const challenge = await sha256Base64Url(verifier);
+    const flowCookie = buildCookieHeader(
+      cookieNames(isDev).flow,
+      JSON.stringify({ state, verifier, nonce, next }),
+      FLOW_TTL_SECONDS,
+      isDev,
+    );
+
+    try {
+      const parRes = await safeHubFetch(`${issuer}/oauth2/par`, {
         method: 'POST',
         isDev,
         fetchImpl: opts.fetchImpl,
         timeoutMs: 4000,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: stored.refreshToken,
           client_id: clientId,
           client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          response_type: 'code',
+          scope: DEFAULT_SCOPES,
+          state,
+          nonce,
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
         }),
       });
-      if (refRes.ok) {
-        const refreshed = await readBoundedJson(refRes, 64 * 1024);
-        if (typeof refreshed?.access_token === 'string' && refreshed.access_token) {
-          await env.SESSION.put(
-            kvKey,
-            JSON.stringify({
+      if (parRes.ok) {
+        const par = await readBoundedJson(parRes, 16 * 1024);
+        if (typeof par?.request_uri === 'string' && par.request_uri.startsWith('urn:')) {
+          const authorizeUrl = new URL(`${issuer}/oauth2/authorize`);
+          authorizeUrl.searchParams.set('client_id', clientId);
+          authorizeUrl.searchParams.set('request_uri', par.request_uri);
+          return redirectResponse(request, 302, authorizeUrl.toString(), [flowCookie]);
+        }
+      }
+    } catch (err) {
+      console.warn('PAR fallback triggered:', err instanceof Error ? err.message : 'network');
+    }
+
+    const authorizeUrl = new URL(`${issuer}/oauth2/authorize`);
+    authorizeUrl.searchParams.set('client_id', clientId);
+    authorizeUrl.searchParams.set('redirect_uri', redirectUri);
+    authorizeUrl.searchParams.set('response_type', 'code');
+    authorizeUrl.searchParams.set('scope', DEFAULT_SCOPES);
+    authorizeUrl.searchParams.set('state', state);
+    authorizeUrl.searchParams.set('nonce', nonce);
+    authorizeUrl.searchParams.set('code_challenge', challenge);
+    authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+    return redirectResponse(request, 302, authorizeUrl.toString(), [flowCookie]);
+  }
+
+  async function handleHubCallback(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const names = cookieNames(isDev);
+    const clearFlow = buildCookieHeader(names.flow, '', 0, isDev);
+    const reqUrl = new URL(request.url);
+
+    if (reqUrl.searchParams.get('error')) {
+      return redirectResponse(request, 303, '/?auth_error=denied', [clearFlow]);
+    }
+    const rawFlow = parseCookieValue(request.headers.get('Cookie'), names.flow);
+    if (!rawFlow) {
+      return redirectResponse(request, 303, '/?auth_error=missing_state', [clearFlow]);
+    }
+
+    let flow;
+    try {
+      flow = JSON.parse(rawFlow);
+    } catch (err) {
+      return redirectResponse(request, 303, err ? '/?auth_error=invalid_state' : '/', [clearFlow]);
+    }
+
+    const code = reqUrl.searchParams.get('code') || '';
+    const state = reqUrl.searchParams.get('state') || '';
+    if (!code || !state || typeof flow?.state !== 'string' || !(await safeEqual(state, flow.state))) {
+      return redirectResponse(request, 303, '/?auth_error=invalid_state', [clearFlow]);
+    }
+
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
+    const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
+    if (!issuer || !clientId || !clientSecret || !env.SESSION || !hasValidSessionEncKey(env)) {
+      return redirectResponse(request, 303, '/?auth_error=unconfigured', [clearFlow]);
+    }
+
+    const redirectUri = new URL('/auth/callback', reqUrl.origin).toString();
+    let tokens;
+    try {
+      const tokenRes = await safeHubFetch(`${issuer}/oauth2/token`, {
+        method: 'POST',
+        isDev,
+        fetchImpl: opts.fetchImpl,
+        timeoutMs: 5000,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri,
+          client_id: clientId,
+          client_secret: clientSecret,
+          code_verifier: String(flow.verifier || ''),
+        }),
+      });
+      if (!tokenRes.ok) {
+        return redirectResponse(request, 303, '/?auth_error=token_exchange_failed', [clearFlow]);
+      }
+      tokens = await readBoundedJson(tokenRes, 64 * 1024);
+    } catch (err) {
+      console.warn('OIDC token exchange failed:', err instanceof Error ? err.message : 'network');
+      return redirectResponse(request, 303, '/?auth_error=token_exchange_failed', [clearFlow]);
+    }
+
+    if (!tokens?.access_token || !tokens?.id_token) {
+      return redirectResponse(request, 303, '/?auth_error=missing_tokens', [clearFlow]);
+    }
+
+    const decision = await verifyAccessToken(env, tokens.access_token, getClientIp(request), {
+      isDev,
+      fetchImpl: opts.fetchImpl,
+    });
+    if (!decision.authenticated || !decision.user?.id) {
+      return redirectResponse(request, 303, '/?auth_error=verification_failed', [clearFlow]);
+    }
+
+    const idCheck = await verifyIdTokenRs256(
+      tokens.id_token,
+      {
+        issuer,
+        clientId,
+        sub: decision.user.id,
+        nonce: String(flow.nonce || ''),
+      },
+      { isDev, fetchImpl: opts.fetchImpl, jwksKeys: opts.jwksKeys, nowMs: opts.nowMs },
+    );
+    if (!idCheck.ok) {
+      console.warn('OIDC id_token verification rejected:', idCheck.error);
+      return redirectResponse(request, 303, '/?auth_error=invalid_id_token', [clearFlow]);
+    }
+
+    const sessionToken = randomBase64Url(32);
+    const csrfToken = randomBase64Url(32);
+    const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
+    const sealed = await sealSession(env, kvKey, {
+      accessToken: tokens.access_token,
+      refreshToken: typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined,
+      createdAt: new Date(opts.nowMs || Date.now()).toISOString(),
+    });
+    await env.SESSION.put(kvKey, sealed, { expirationTtl: SESSION_TTL_SECONDS });
+
+    return redirectResponse(request, 303, safeNextPath(flow.next, '/'), [
+      clearFlow,
+      buildCookieHeader(names.session, sessionToken, SESSION_TTL_SECONDS, isDev),
+      buildCookieHeader(names.csrf, csrfToken, SESSION_TTL_SECONDS, isDev),
+    ]);
+  }
+
+  async function getHubAuth(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim();
+    const ip = getClientIp(request);
+
+    const cfAccessJwt = request.headers.get('Cf-Access-Jwt-Assertion');
+    const cfAuthCookie = parseCookieValue(request.headers.get('Cookie'), 'CF_Authorization');
+    if ((cfAccessJwt || cfAuthCookie) && env.AUTH_HUB && typeof env.AUTH_HUB.verifyRequest === 'function') {
+      try {
+        const ztDecision = await env.AUTH_HUB.verifyRequest({
+          siteSlug,
+          cfAccessJwt,
+          cfAuthCookie: cfAuthCookie || null,
+          ip,
+        });
+        if (ztDecision?.authenticated) {
+          return { decision: ztDecision, via: 'zero_trust', accessToken: null, clearCookie: false };
+        }
+      } catch (err) {
+        console.warn('Zero Trust RPC check failed:', err instanceof Error ? err.message : 'rpc');
+      }
+    }
+
+    if (!env.SESSION) {
+      return { decision: anonymousDecision('unauthenticated'), via: 'none', accessToken: null, clearCookie: false };
+    }
+
+    const sessionToken = parseCookieValue(request.headers.get('Cookie'), cookieNames(isDev).session);
+    if (!sessionToken || sessionToken.length < 16) {
+      return { decision: anonymousDecision('unauthenticated'), via: 'none', accessToken: null, clearCookie: false };
+    }
+
+    const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
+    const raw = await env.SESSION.get(kvKey).catch(() => null);
+    if (!raw) {
+      return { decision: anonymousDecision('session_expired'), via: 'none', accessToken: null, clearCookie: true };
+    }
+
+    const stored = await openSession(env, kvKey, raw);
+    if (!stored || typeof stored.accessToken !== 'string') {
+      await deleteKv(env.SESSION, kvKey);
+      return { decision: anonymousDecision('session_corrupt'), via: 'none', accessToken: null, clearCookie: true };
+    }
+
+    let decision = await verifyAccessToken(env, stored.accessToken, ip, {
+      isDev,
+      fetchImpl: opts.fetchImpl,
+    });
+    if (decision.authenticated) {
+      return { decision, via: 'hub_session', accessToken: stored.accessToken, clearCookie: false };
+    }
+
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
+    const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
+    if (stored.refreshToken && issuer && clientId && clientSecret && hasValidSessionEncKey(env)) {
+      try {
+        const refRes = await safeHubFetch(`${issuer}/oauth2/token`, {
+          method: 'POST',
+          isDev,
+          fetchImpl: opts.fetchImpl,
+          timeoutMs: 4000,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'refresh_token',
+            refresh_token: stored.refreshToken,
+            client_id: clientId,
+            client_secret: clientSecret,
+          }),
+        });
+        if (refRes.ok) {
+          const refreshed = await readBoundedJson(refRes, 64 * 1024);
+          if (typeof refreshed?.access_token === 'string' && refreshed.access_token) {
+            const sealed = await sealSession(env, kvKey, {
               accessToken: refreshed.access_token,
               refreshToken:
                 typeof refreshed.refresh_token === 'string'
                   ? refreshed.refresh_token
                   : stored.refreshToken,
               createdAt: new Date(opts.nowMs || Date.now()).toISOString(),
-            }),
-            { expirationTtl: SESSION_TTL_SECONDS },
-          );
-          decision = await verifyAccessToken(env, refreshed.access_token, ip, {
-            isDev,
-            fetchImpl: opts.fetchImpl,
-          });
-          if (decision.authenticated) {
-            return {
-              decision,
-              via: 'hub_session',
-              accessToken: refreshed.access_token,
-              clearCookie: false,
-            };
+            });
+            await env.SESSION.put(kvKey, sealed, { expirationTtl: SESSION_TTL_SECONDS });
+            decision = await verifyAccessToken(env, refreshed.access_token, ip, {
+              isDev,
+              fetchImpl: opts.fetchImpl,
+            });
+            if (decision.authenticated) {
+              return {
+                decision,
+                via: 'hub_session',
+                accessToken: refreshed.access_token,
+                clearCookie: false,
+              };
+            }
           }
         }
+      } catch (err) {
+        console.warn('Refresh rotation failed:', err instanceof Error ? err.message : 'network');
       }
-    } catch (err) {
-      console.warn('Refresh rotation failed:', err instanceof Error ? err.message : 'network');
     }
+
+    await deleteKv(env.SESSION, kvKey);
+    return { decision: anonymousDecision('session_invalid'), via: 'none', accessToken: null, clearCookie: true };
   }
 
-  await deleteKv(env.SESSION, kvKey);
-  return { decision: anonymousDecision('session_invalid'), via: 'none', accessToken: null, clearCookie: true };
-}
-
-export async function handleGetAuthMe(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  const configured = Boolean(
-    (issuer && (env.AUTH_HUB_CLIENT_ID || '').trim() && (env.AUTH_HUB_CLIENT_SECRET || '').trim()) ||
-      env.AUTH_HUB,
-  );
-  const auth = await getHubAuth(request, env, opts);
-  const csrf = ensureCsrfCookie(request, isDev);
-  const cookies = [];
-  if (auth.clearCookie) {
-    cookies.push(buildCookieHeader(cookieNames(isDev).session, '', 0, isDev));
-  }
-  if (csrf.setCookie) cookies.push(csrf.setCookie);
-
-  return jsonResponse(
-    request,
-    {
-      ok: true,
-      configured,
-      via: auth.via,
-      csrfToken: csrf.token,
-      hubBaseUrl: issuer || 'https://auth.aisecurity.win',
-      ...sanitizeDecisionForClient(auth.decision, issuer),
-    },
-    200,
-    {},
-    cookies,
-  );
-}
-
-export async function handleHubLogout(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const csrfCheck = await verifyMutationCsrf(request, isDev);
-  if (!csrfCheck.ok) {
-    return jsonResponse(request, { ok: false, error: csrfCheck.error }, 403);
-  }
-
-  const names = cookieNames(isDev);
-  if (env.SESSION) {
-    const sessionToken = parseCookieValue(request.headers.get('Cookie'), names.session);
-    if (sessionToken) {
-      await deleteKv(env.SESSION, `hub:sess:${await sha256Hex(sessionToken)}`);
+  async function requireMutationSession(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const csrfCheck = await verifyMutationCsrf(request, isDev, cookieNames(isDev).csrf);
+    if (!csrfCheck.ok) {
+      return { ok: false, response: jsonResponse(request, { ok: false, error: csrfCheck.error }, 403) };
     }
-  }
-
-  const origin = new URL(request.url).origin;
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  const logoutUrl = issuer
-    ? `${issuer}/oauth2/logout?post_logout_redirect_uri=${encodeURIComponent(`${origin}/?logged_out=1`)}`
-    : '/?logged_out=1';
-  const clearCookies = [
-    buildCookieHeader(names.session, '', 0, isDev),
-    buildCookieHeader(names.csrf, '', 0, isDev),
-  ];
-
-  const accept = (request.headers.get('Accept') || '').toLowerCase();
-  if (accept.includes('application/json')) {
-    return jsonResponse(request, { ok: true, logoutUrl }, 200, {}, clearCookies);
-  }
-  return redirectResponse(request, 303, logoutUrl, clearCookies);
-}
-
-export async function handleGetUserConfig(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const auth = await getHubAuth(request, env, opts);
-  if (!auth.decision.authenticated || !auth.accessToken) {
-    return jsonResponse(request, { ok: false, error: 'unauthorized' }, 401);
-  }
-  const siteSlug = (env.AUTH_HUB_SITE_SLUG || DEFAULT_SITE_SLUG).trim();
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-
-  if (
-    env.AUTH_HUB &&
-    typeof env.AUTH_HUB.getSiteConfig === 'function' &&
-    typeof env.AUTH_HUB.listSiteConfigArchives === 'function'
-  ) {
-    const [cfg, arch] = await Promise.all([
-      env.AUTH_HUB.getSiteConfig({ siteSlug, oidcBearerToken: auth.accessToken, scope: 'user' }),
-      env.AUTH_HUB.listSiteConfigArchives({
-        siteSlug,
-        oidcBearerToken: auth.accessToken,
-        scope: 'user',
-        limit: 10,
-      }),
-    ]);
-    if (!cfg?.ok) {
-      return jsonResponse(request, { ok: false, error: cfg?.error || 'config_unavailable' }, 502);
+    const auth = await getHubAuth(request, env, { ...opts, isDev });
+    if (!auth.decision.authenticated || !auth.decision.user?.id || !auth.accessToken) {
+      return { ok: false, response: jsonResponse(request, { ok: false, error: 'unauthorized' }, 401) };
     }
-    return jsonResponse(request, {
-      ok: true,
-      version: Number(cfg.version || 0),
-      sha256: cfg.sha256 || null,
-      changeSummary: cfg.changeSummary || '',
-      updatedAt: cfg.updatedAt || null,
-      settings: cfg.settings && typeof cfg.settings === 'object' ? cfg.settings : {},
-      archives: arch?.ok ? arch.archives || [] : [],
-    });
+    const rl = await checkKvRateLimit(
+      env.SESSION,
+      `${rlPrefix}:cfg`,
+      auth.decision.user.id,
+      CONFIG_WRITE_RL_LIMIT,
+      CONFIG_WRITE_RL_WINDOW_SEC,
+      opts.nowMs || Date.now(),
+    );
+    if (!rl.allowed) {
+      return {
+        ok: false,
+        response: jsonResponse(request, { ok: false, error: 'rate_limited' }, 429, {
+          'Retry-After': String(rl.retryAfter),
+        }),
+      };
+    }
+    return { ok: true, auth, isDev };
   }
 
-  if (!issuer) return jsonResponse(request, { ok: false, error: 'unconfigured' }, 503);
-  try {
-    const [cfgRes, archRes] = await Promise.all([
-      safeHubFetch(`${issuer}/api/v1/site-config?scope=user`, {
-        isDev,
-        fetchImpl: opts.fetchImpl,
-        timeoutMs: 5000,
-        headers: { Authorization: `Bearer ${auth.accessToken}` },
-      }),
-      safeHubFetch(`${issuer}/api/v1/site-config/archives?scope=user&limit=10`, {
-        isDev,
-        fetchImpl: opts.fetchImpl,
-        timeoutMs: 5000,
-        headers: { Authorization: `Bearer ${auth.accessToken}` },
-      }),
-    ]);
-    const cfgData = await readBoundedJson(cfgRes, MAX_UPSTREAM_JSON_BYTES);
-    if (!cfgRes.ok || !cfgData?.ok) {
-      return jsonResponse(
-        request,
-        { ok: false, error: cfgData?.error || 'config_unavailable' },
-        cfgRes.status || 502,
+  async function handleGetAuthMe(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    const keyOk = hasValidSessionEncKey(env);
+    const configured =
+      keyOk &&
+      Boolean(
+        (issuer && (env.AUTH_HUB_CLIENT_ID || '').trim() && (env.AUTH_HUB_CLIENT_SECRET || '').trim()) ||
+          env.AUTH_HUB,
       );
+    const auth = await getHubAuth(request, env, opts);
+    const csrf = ensureCsrfCookie(request, isDev);
+    const cookies = [];
+    if (auth.clearCookie) {
+      cookies.push(buildCookieHeader(cookieNames(isDev).session, '', 0, isDev));
     }
-    const archData = archRes.ok ? await readBoundedJson(archRes, MAX_UPSTREAM_JSON_BYTES).catch(() => null) : null;
-    return jsonResponse(request, {
-      ok: true,
-      version: Number(cfgData.version || 0),
-      sha256: cfgData.sha256 || null,
-      changeSummary: cfgData.change_summary || '',
-      updatedAt: cfgData.updated_at || null,
-      settings: cfgData.settings && typeof cfgData.settings === 'object' ? cfgData.settings : {},
-      archives: Array.isArray(archData?.archives) ? archData.archives : [],
-    });
-  } catch (err) {
-    console.warn('Config fetch failed:', err instanceof Error ? err.message : 'network');
-    return jsonResponse(request, { ok: false, error: 'config_unavailable' }, 502);
-  }
-}
+    if (csrf.setCookie) cookies.push(csrf.setCookie);
 
-export async function handlePutUserConfig(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const csrfCheck = await verifyMutationCsrf(request, isDev);
-  if (!csrfCheck.ok) {
-    return jsonResponse(request, { ok: false, error: csrfCheck.error }, 403);
-  }
-  const auth = await getHubAuth(request, env, opts);
-  if (!auth.decision.authenticated || !auth.decision.user?.id || !auth.accessToken) {
-    return jsonResponse(request, { ok: false, error: 'unauthorized' }, 401);
-  }
-  const rl = await checkKvRateLimit(
-    env.SESSION,
-    `${RL_PREFIX}:cfg`,
-    auth.decision.user.id,
-    CONFIG_WRITE_RL_LIMIT,
-    CONFIG_WRITE_RL_WINDOW_SEC,
-    opts.nowMs || Date.now(),
-  );
-  if (!rl.allowed) {
-    return jsonResponse(request, { ok: false, error: 'rate_limited' }, 429, {
-      'Retry-After': String(rl.retryAfter),
-    });
-  }
-
-  const parsed = await readBoundedRequestJson(request, MAX_CONFIG_BODY_BYTES);
-  if (!parsed.ok) {
-    return jsonResponse(request, { ok: false, error: parsed.error }, parsed.status);
-  }
-  const unknown = findUnknownKeys(parsed.data, ['settings', 'expectedVersion', 'changeSummary']);
-  if (unknown.length > 0) {
-    return jsonResponse(request, { ok: false, error: 'unexpected_fields', fields: unknown }, 400);
-  }
-  const normalized = normalizeVaultSettings(parsed.data.settings);
-  if (!normalized.ok) {
     return jsonResponse(
       request,
-      { ok: false, error: normalized.error, ...(normalized.fields ? { fields: normalized.fields } : {}) },
-      400,
-    );
-  }
-  const expectedVersion =
-    Number.isInteger(parsed.data.expectedVersion) && parsed.data.expectedVersion >= 0
-      ? parsed.data.expectedVersion
-      : undefined;
-  const changeSummary =
-    typeof parsed.data.changeSummary === 'string'
-      ? parsed.data.changeSummary.slice(0, 200)
-      : 'Saved from d4t4.win';
-
-  const siteSlug = (env.AUTH_HUB_SITE_SLUG || DEFAULT_SITE_SLUG).trim();
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  if (env.AUTH_HUB && typeof env.AUTH_HUB.updateSiteConfig === 'function') {
-    const res = await env.AUTH_HUB.updateSiteConfig({
-      siteSlug,
-      oidcBearerToken: auth.accessToken,
-      scope: 'user',
-      settings: normalized.settings,
-      expectedVersion,
-      changeSummary,
-    });
-    if (!res?.ok) {
-      const status = res?.error === 'version_conflict' ? 409 : 400;
-      return jsonResponse(
-        request,
-        { ok: false, error: res?.error || 'update_failed', currentVersion: res?.currentVersion },
-        status,
-      );
-    }
-    return jsonResponse(request, {
-      ok: true,
-      version: Number(res.version || 0),
-      archivedVersion: res.archivedVersion ?? null,
-      sha256: res.sha256 || null,
-      changeSummary: res.changeSummary || '',
-      updatedAt: res.updatedAt || null,
-      settings: res.settings || normalized.settings,
-    });
-  }
-
-  if (!issuer) return jsonResponse(request, { ok: false, error: 'unconfigured' }, 503);
-  try {
-    const res = await safeHubFetch(`${issuer}/api/v1/site-config?scope=user`, {
-      method: 'PUT',
-      isDev,
-      fetchImpl: opts.fetchImpl,
-      timeoutMs: 5000,
-      headers: {
-        Authorization: `Bearer ${auth.accessToken}`,
-        'Content-Type': 'application/json',
-        ...(expectedVersion !== undefined ? { 'If-Match': `"v${expectedVersion}"` } : {}),
-      },
-      body: JSON.stringify({
-        settings: normalized.settings,
-        expected_version: expectedVersion,
-        change_summary: changeSummary,
-      }),
-    });
-    const data = await readBoundedJson(res, MAX_UPSTREAM_JSON_BYTES);
-    if (!res.ok || !data?.ok) {
-      return jsonResponse(
-        request,
-        { ok: false, error: data?.error || 'update_failed', currentVersion: data?.current_version },
-        res.status || 400,
-      );
-    }
-    return jsonResponse(request, {
-      ok: true,
-      version: Number(data.version || 0),
-      archivedVersion: data.archived_version ?? null,
-      sha256: data.sha256 || null,
-      changeSummary: data.change_summary || '',
-      updatedAt: data.updated_at || null,
-      settings: data.settings || normalized.settings,
-    });
-  } catch (err) {
-    console.warn('Config update failed:', err instanceof Error ? err.message : 'network');
-    return jsonResponse(request, { ok: false, error: 'update_failed' }, 502);
-  }
-}
-
-export async function handleRestoreUserConfig(request, env, opts = {}) {
-  const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
-  const csrfCheck = await verifyMutationCsrf(request, isDev);
-  if (!csrfCheck.ok) {
-    return jsonResponse(request, { ok: false, error: csrfCheck.error }, 403);
-  }
-  const auth = await getHubAuth(request, env, opts);
-  if (!auth.decision.authenticated || !auth.decision.user?.id || !auth.accessToken) {
-    return jsonResponse(request, { ok: false, error: 'unauthorized' }, 401);
-  }
-  const rl = await checkKvRateLimit(
-    env.SESSION,
-    `${RL_PREFIX}:cfg`,
-    auth.decision.user.id,
-    CONFIG_WRITE_RL_LIMIT,
-    CONFIG_WRITE_RL_WINDOW_SEC,
-    opts.nowMs || Date.now(),
-  );
-  if (!rl.allowed) {
-    return jsonResponse(request, { ok: false, error: 'rate_limited' }, 429, {
-      'Retry-After': String(rl.retryAfter),
-    });
-  }
-
-  const parsed = await readBoundedRequestJson(request, 8 * 1024);
-  if (!parsed.ok) {
-    return jsonResponse(request, { ok: false, error: parsed.error }, parsed.status);
-  }
-  const unknown = findUnknownKeys(parsed.data, ['targetVersion', 'expectedVersion']);
-  if (unknown.length > 0) {
-    return jsonResponse(request, { ok: false, error: 'unexpected_fields', fields: unknown }, 400);
-  }
-  const targetVersion = parsed.data.targetVersion;
-  if (!Number.isInteger(targetVersion) || targetVersion < 1) {
-    return jsonResponse(request, { ok: false, error: 'invalid_version' }, 400);
-  }
-  const expectedVersion =
-    Number.isInteger(parsed.data.expectedVersion) && parsed.data.expectedVersion >= 0
-      ? parsed.data.expectedVersion
-      : undefined;
-
-  const siteSlug = (env.AUTH_HUB_SITE_SLUG || DEFAULT_SITE_SLUG).trim();
-  const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
-  if (env.AUTH_HUB && typeof env.AUTH_HUB.restoreSiteConfigArchive === 'function') {
-    const res = await env.AUTH_HUB.restoreSiteConfigArchive({
-      siteSlug,
-      oidcBearerToken: auth.accessToken,
-      scope: 'user',
-      targetVersion,
-      expectedVersion,
-    });
-    if (!res?.ok) {
-      const status =
-        res?.error === 'version_conflict' ? 409 : res?.error === 'archive_not_found' ? 404 : 400;
-      return jsonResponse(
-        request,
-        { ok: false, error: res?.error || 'restore_failed', currentVersion: res?.currentVersion },
-        status,
-      );
-    }
-    return jsonResponse(request, {
-      ok: true,
-      version: Number(res.version || 0),
-      archivedVersion: res.archivedVersion ?? null,
-      restoredFromVersion: Number(res.restoredFromVersion ?? targetVersion),
-      sha256: res.sha256 || null,
-      changeSummary: res.changeSummary || '',
-      updatedAt: res.updatedAt || null,
-      settings: res.settings || {},
-    });
-  }
-
-  if (!issuer) return jsonResponse(request, { ok: false, error: 'unconfigured' }, 503);
-  try {
-    const res = await safeHubFetch(
-      `${issuer}/api/v1/site-config/archives/${targetVersion}/restore?scope=user`,
       {
-        method: 'POST',
-        isDev,
-        fetchImpl: opts.fetchImpl,
-        timeoutMs: 5000,
-        headers: {
-          Authorization: `Bearer ${auth.accessToken}`,
-          'Content-Type': 'application/json',
-          ...(expectedVersion !== undefined ? { 'If-Match': `"v${expectedVersion}"` } : {}),
-        },
-        body: JSON.stringify({ expected_version: expectedVersion }),
+        ok: true,
+        configured,
+        via: auth.via,
+        csrfToken: csrf.token,
+        hubBaseUrl: issuer || 'https://auth.aisecurity.win',
+        ...sanitizeDecisionForClient(auth.decision, issuer),
       },
+      200,
+      {},
+      cookies,
     );
-    const data = await readBoundedJson(res, MAX_UPSTREAM_JSON_BYTES);
-    if (!res.ok || !data?.ok) {
+  }
+
+  async function handleHubLogout(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const names = cookieNames(isDev);
+    const csrfCheck = await verifyMutationCsrf(request, isDev, names.csrf);
+    if (!csrfCheck.ok) {
+      return jsonResponse(request, { ok: false, error: csrfCheck.error }, 403);
+    }
+
+    if (env.SESSION) {
+      const sessionToken = parseCookieValue(request.headers.get('Cookie'), names.session);
+      if (sessionToken) {
+        await deleteKv(env.SESSION, `hub:sess:${await sha256Hex(sessionToken)}`);
+      }
+    }
+
+    const origin = new URL(request.url).origin;
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    const logoutUrl = issuer
+      ? `${issuer}/oauth2/logout?post_logout_redirect_uri=${encodeURIComponent(`${origin}/?logged_out=1`)}`
+      : '/?logged_out=1';
+    const clearCookies = [
+      buildCookieHeader(names.session, '', 0, isDev),
+      buildCookieHeader(names.csrf, '', 0, isDev),
+    ];
+
+    const accept = (request.headers.get('Accept') || '').toLowerCase();
+    if (accept.includes('application/json')) {
+      return jsonResponse(request, { ok: true, logoutUrl }, 200, {}, clearCookies);
+    }
+    return redirectResponse(request, 303, logoutUrl, clearCookies);
+  }
+
+  async function handleGetUserConfig(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const auth = await getHubAuth(request, env, { ...opts, isDev });
+    if (!auth.decision.authenticated || !auth.accessToken) {
+      return jsonResponse(request, { ok: false, error: 'unauthorized' }, 401);
+    }
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim();
+    const client = hubConfigClient(env, auth.accessToken, siteSlug, { ...opts, isDev });
+    try {
+      const [cfg, archives] = await Promise.all([client.get(), client.listArchives(10)]);
+      if (!cfg.ok) {
+        return jsonResponse(request, { ok: false, error: cfg.error }, cfg.status || 502);
+      }
+      return jsonResponse(request, {
+        ok: true,
+        version: cfg.version,
+        sha256: cfg.sha256,
+        changeSummary: cfg.changeSummary,
+        updatedAt: cfg.updatedAt,
+        settings: cfg.settings,
+        archives,
+      });
+    } catch (err) {
+      console.warn('Config fetch failed:', err instanceof Error ? err.message : 'network');
+      return jsonResponse(request, { ok: false, error: 'config_unavailable' }, 502);
+    }
+  }
+
+  async function handlePutUserConfig(request, env, opts = {}) {
+    const guard = await requireMutationSession(request, env, opts);
+    if (!guard.ok) return guard.response;
+
+    const parsed = await readBoundedRequestJson(request, MAX_CONFIG_BODY_BYTES);
+    if (!parsed.ok) {
+      return jsonResponse(request, { ok: false, error: parsed.error }, parsed.status);
+    }
+    const unknown = findUnknownKeys(parsed.data, ['settings', 'expectedVersion', 'changeSummary']);
+    if (unknown.length > 0) {
+      return jsonResponse(request, { ok: false, error: 'unexpected_fields', fields: unknown }, 400);
+    }
+    const normalized = normalizeSettings(parsed.data.settings);
+    if (!normalized.ok) {
       return jsonResponse(
         request,
-        { ok: false, error: data?.error || 'restore_failed', currentVersion: data?.current_version },
-        res.status || 400,
+        { ok: false, error: normalized.error, ...(normalized.fields ? { fields: normalized.fields } : {}) },
+        400,
       );
     }
-    return jsonResponse(request, {
-      ok: true,
-      version: Number(data.version || 0),
-      archivedVersion: data.archived_version ?? null,
-      restoredFromVersion: Number(data.restored_from_version || targetVersion),
-      sha256: data.sha256 || null,
-      changeSummary: data.change_summary || '',
-      updatedAt: data.updated_at || null,
-      settings: data.settings || {},
+    const expectedVersion =
+      Number.isInteger(parsed.data.expectedVersion) && parsed.data.expectedVersion >= 0
+        ? parsed.data.expectedVersion
+        : undefined;
+    const changeSummary =
+      typeof parsed.data.changeSummary === 'string'
+        ? parsed.data.changeSummary.slice(0, 200)
+        : defaultChangeSummary;
+
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim();
+    const client = hubConfigClient(env, guard.auth.accessToken, siteSlug, {
+      ...opts,
+      isDev: guard.isDev,
     });
-  } catch (err) {
-    console.warn('Config restore failed:', err instanceof Error ? err.message : 'network');
-    return jsonResponse(request, { ok: false, error: 'restore_failed' }, 502);
+    try {
+      const res = await client.put({
+        settings: normalized.settings,
+        expectedVersion,
+        changeSummary,
+      });
+      if (!res.ok) {
+        return jsonResponse(
+          request,
+          { ok: false, error: res.error, currentVersion: res.currentVersion },
+          res.status || 400,
+        );
+      }
+      return jsonResponse(request, {
+        ok: true,
+        version: res.version,
+        archivedVersion: res.archivedVersion,
+        sha256: res.sha256,
+        changeSummary: res.changeSummary,
+        updatedAt: res.updatedAt,
+        settings: Object.keys(res.settings).length > 0 ? res.settings : normalized.settings,
+      });
+    } catch (err) {
+      console.warn('Config update failed:', err instanceof Error ? err.message : 'network');
+      return jsonResponse(request, { ok: false, error: 'update_failed' }, 502);
+    }
   }
+
+  async function handleRestoreUserConfig(request, env, opts = {}) {
+    const guard = await requireMutationSession(request, env, opts);
+    if (!guard.ok) return guard.response;
+
+    const parsed = await readBoundedRequestJson(request, 8 * 1024);
+    if (!parsed.ok) {
+      return jsonResponse(request, { ok: false, error: parsed.error }, parsed.status);
+    }
+    const unknown = findUnknownKeys(parsed.data, ['targetVersion', 'expectedVersion']);
+    if (unknown.length > 0) {
+      return jsonResponse(request, { ok: false, error: 'unexpected_fields', fields: unknown }, 400);
+    }
+    const targetVersion = parsed.data.targetVersion;
+    if (!Number.isInteger(targetVersion) || targetVersion < 1) {
+      return jsonResponse(request, { ok: false, error: 'invalid_version' }, 400);
+    }
+    const expectedVersion =
+      Number.isInteger(parsed.data.expectedVersion) && parsed.data.expectedVersion >= 0
+        ? parsed.data.expectedVersion
+        : undefined;
+
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim();
+    const client = hubConfigClient(env, guard.auth.accessToken, siteSlug, {
+      ...opts,
+      isDev: guard.isDev,
+    });
+    try {
+      const res = await client.restore({ targetVersion, expectedVersion });
+      if (!res.ok) {
+        return jsonResponse(
+          request,
+          { ok: false, error: res.error, currentVersion: res.currentVersion },
+          res.status || 400,
+        );
+      }
+      return jsonResponse(request, {
+        ok: true,
+        version: res.version,
+        archivedVersion: res.archivedVersion,
+        restoredFromVersion: res.restoredFromVersion,
+        sha256: res.sha256,
+        changeSummary: res.changeSummary,
+        updatedAt: res.updatedAt,
+        settings: res.settings,
+      });
+    } catch (err) {
+      console.warn('Config restore failed:', err instanceof Error ? err.message : 'network');
+      return jsonResponse(request, { ok: false, error: 'restore_failed' }, 502);
+    }
+  }
+
+  return {
+    cookieNames,
+    startHubLogin,
+    handleHubCallback,
+    getHubAuth,
+    handleGetAuthMe,
+    handleHubLogout,
+    handleGetUserConfig,
+    handlePutUserConfig,
+    handleRestoreUserConfig,
+  };
 }

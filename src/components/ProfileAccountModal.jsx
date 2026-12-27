@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import {
   CheckCircle2,
   Download,
@@ -12,42 +12,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {
-  fetchSyncedVaultConfig,
-  getHubLoginUrl,
-  restoreSyncedVaultConfig,
-  saveSyncedVaultConfig,
-  signOutFromHub,
-} from '../lib/hubAuthClient.js';
-
-const AUTH_ERROR_MESSAGES = {
-  denied: 'Sign-in was canceled at Profile Hub.',
-  missing_state: 'Sign-in session expired before returning. Please try again.',
-  invalid_state: 'Sign-in verification failed. Please start again.',
-  token_exchange_failed: 'Could not complete sign-in with Profile Hub. Please try again.',
-  missing_tokens: 'Profile Hub did not return required session tokens.',
-  verification_failed: 'Could not verify your Profile Hub session.',
-  invalid_id_token: 'Profile Hub identity signature check failed.',
-  unconfigured: 'Profile Hub login is not configured on this environment.',
-};
-
-function initialsFor(auth) {
-  const src =
-    auth?.profile?.displayName || auth?.profile?.username || auth?.user?.email || 'U';
-  const parts = src.trim().split(/[\s@._-]+/).filter(Boolean);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return src.slice(0, 2).toUpperCase();
-}
-
-function formatTimestamp(ts) {
-  if (!ts || !Number.isFinite(Number(ts))) return '';
-  try {
-    const ms = Number(ts) > 1e12 ? Number(ts) : Number(ts) * 1000;
-    return new Date(ms).toLocaleString();
-  } catch (err) {
-    return err ? '' : '';
-  }
-}
+import { formatTimestamp, initialsFor } from '../lib/hubAuthClient.js';
+import { useProfileHubSync } from '../lib/useProfileHubSync.js';
 
 export default function ProfileAccountModal({
   open,
@@ -57,156 +23,29 @@ export default function ProfileAccountModal({
   onGetVaultSnapshot,
   onApplySyncedVault,
 }) {
-  const [syncState, setSyncState] = useState({
-    loading: false,
-    saving: false,
-    version: 0,
-    sha256: null,
-    updatedAt: null,
-    settings: null,
-    archives: [],
-    statusText: '',
-    errorText: '',
+  const {
+    isAuthenticated,
+    canSyncCloud,
+    syncState,
+    signingOut,
+    save,
+    load,
+    restore,
+    signOut,
+    loginUrl,
+    hubBase,
+    errorMessage,
+  } = useProfileHubSync({
+    open,
+    onClose,
+    hubAuth,
+    authError,
+    getSnapshot: onGetVaultSnapshot,
+    applySynced: onApplySyncedVault,
+    changeSummary: 'Saved encrypted d4t4.win removal vault backup',
   });
-  const [signingOut, setSigningOut] = useState(false);
-
-  const isAuthenticated = Boolean(hubAuth?.authenticated);
-  const canSyncCloud = Boolean(isAuthenticated && hubAuth?.via === 'hub_session');
-
-  const loadConfig = useCallback(async () => {
-    if (!canSyncCloud) return;
-    setSyncState((prev) => ({ ...prev, loading: true, errorText: '', statusText: '' }));
-    const res = await fetchSyncedVaultConfig();
-    if (!res.ok) {
-      setSyncState((prev) => ({
-        ...prev,
-        loading: false,
-        errorText: `Could not load synced vault (${res.error}).`,
-      }));
-      return;
-    }
-    setSyncState((prev) => ({
-      ...prev,
-      loading: false,
-      version: Number(res.version || 0),
-      sha256: res.sha256 || null,
-      updatedAt: res.updatedAt || null,
-      settings: res.settings || {},
-      archives: Array.isArray(res.archives) ? res.archives : [],
-    }));
-  }, [canSyncCloud]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    if (canSyncCloud) {
-      loadConfig();
-    }
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, canSyncCloud, loadConfig, onClose]);
 
   if (!open) return null;
-
-  const hubBase = (hubAuth?.hubBaseUrl || 'https://auth.aisecurity.win').replace(/\/+$/, '');
-  const returnPath =
-    typeof window !== 'undefined'
-      ? `${window.location.pathname}${window.location.search}`
-      : '/';
-  const loginUrl = getHubLoginUrl(returnPath);
-  const errorMessage = authError
-    ? AUTH_ERROR_MESSAGES[authError] || 'Sign-in could not be completed. Please try again.'
-    : '';
-
-  const handleSaveVault = async () => {
-    if (!canSyncCloud) return;
-    const snapshot = onGetVaultSnapshot ? onGetVaultSnapshot() : {};
-    setSyncState((prev) => ({ ...prev, saving: true, errorText: '', statusText: '' }));
-    const res = await saveSyncedVaultConfig({
-      settings: snapshot,
-      expectedVersion: syncState.version,
-      changeSummary: 'Saved encrypted d4t4.win removal vault backup',
-      csrfToken: hubAuth?.csrfToken || '',
-    });
-    if (!res.ok) {
-      setSyncState((prev) => ({
-        ...prev,
-        saving: false,
-        errorText:
-          res.error === 'version_conflict'
-            ? `Version conflict (cloud is v${res.currentVersion}). Reload and try again.`
-            : `Could not save vault (${res.error}).`,
-      }));
-      return;
-    }
-    setSyncState((prev) => ({
-      ...prev,
-      saving: false,
-      version: Number(res.version || prev.version + 1),
-      sha256: res.sha256 || null,
-      updatedAt: res.updatedAt || null,
-      settings: res.settings || snapshot,
-      statusText: `Saved encrypted Profile Hub snapshot v${res.version}.`,
-    }));
-    await loadConfig();
-  };
-
-  const handleLoadVault = () => {
-    if (!syncState.settings || !onApplySyncedVault) return;
-    onApplySyncedVault(syncState.settings);
-    setSyncState((prev) => ({
-      ...prev,
-      statusText: `Loaded synced vault snapshot v${prev.version}.`,
-      errorText: '',
-    }));
-  };
-
-  const handleRestoreVersion = async (targetVersion) => {
-    setSyncState((prev) => ({ ...prev, saving: true, errorText: '', statusText: '' }));
-    const res = await restoreSyncedVaultConfig({
-      targetVersion,
-      expectedVersion: syncState.version,
-      csrfToken: hubAuth?.csrfToken || '',
-    });
-    if (!res.ok) {
-      setSyncState((prev) => ({
-        ...prev,
-        saving: false,
-        errorText: `Could not restore v${targetVersion} (${res.error}).`,
-      }));
-      return;
-    }
-    if (res.settings && onApplySyncedVault) {
-      onApplySyncedVault(res.settings);
-    }
-    setSyncState((prev) => ({
-      ...prev,
-      saving: false,
-      version: Number(res.version || prev.version + 1),
-      sha256: res.sha256 || null,
-      updatedAt: res.updatedAt || null,
-      settings: res.settings || {},
-      statusText: `Restored v${targetVersion} as v${res.version}.`,
-    }));
-    await loadConfig();
-  };
-
-  const handleSignOut = async () => {
-    setSigningOut(true);
-    const res = await signOutFromHub(hubAuth?.csrfToken || '');
-    if (!res.ok) {
-      setSigningOut(false);
-      setSyncState((prev) => ({
-        ...prev,
-        errorText: `Sign out failed (${res.error}). Reload the page and try again.`,
-      }));
-    }
-  };
 
   return (
     <div
@@ -339,7 +178,7 @@ export default function ProfileAccountModal({
                 <button
                   type="button"
                   disabled={signingOut}
-                  onClick={handleSignOut}
+                  onClick={signOut}
                   className="px-4 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 transition-colors disabled:opacity-50"
                 >
                   <LogOut size={14} />
@@ -394,7 +233,7 @@ export default function ProfileAccountModal({
                     <button
                       type="button"
                       disabled={syncState.saving || syncState.loading}
-                      onClick={handleSaveVault}
+                      onClick={save}
                       className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 disabled:opacity-50"
                     >
                       <Upload size={14} />
@@ -403,7 +242,7 @@ export default function ProfileAccountModal({
                     <button
                       type="button"
                       disabled={!syncState.version || syncState.loading}
-                      onClick={handleLoadVault}
+                      onClick={load}
                       className="px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 disabled:opacity-50"
                     >
                       <Download size={14} />
@@ -437,7 +276,7 @@ export default function ProfileAccountModal({
                             <button
                               type="button"
                               disabled={syncState.saving}
-                              onClick={() => handleRestoreVersion(item.version)}
+                              onClick={() => restore(item.version)}
                               className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[10px] font-bold uppercase tracking-wider inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
                             >
                               <RotateCcw size={11} />

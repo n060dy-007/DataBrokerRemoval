@@ -1,7 +1,7 @@
-import { handleHubCallback, handleOptionsDisallowed } from '../_lib/hubAuth.js';
+import { auth, handleOptionsDisallowed } from '../_lib/site.js';
 
 export function onRequestGet({ request, env }) {
-  return handleHubCallback(request, env);
+  return auth.handleHubCallback(request, env);
 }
 
 export function onRequestOptions({ request }) {

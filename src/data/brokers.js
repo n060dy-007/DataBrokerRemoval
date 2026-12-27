@@ -1,8 +1,4 @@
 export const CM = {"P":"People Search","M":"Marketing Data","A":"Ad Tech","B":"Business Data","K":"Background Check","C":"Credit Bureau","L":"Location Data","H":"Health Data","F":"Financial Data","S":"Search Engine","X":"Security","G":"Government","V":"Removal Service"};
-export const RM = {"h":"high","m":"medium","l":"low"};
-export const DM = {"e":"easy","m":"medium","h":"hard"};
-export const MM = {"w":"web","e":"email"};
-export const PM = {"c":"crucial","h":"high","n":"normal"};
 
 export const R = [
   ['spokeo','Spokeo','P','h','https://www.spokeo.com/optout','w','e','24–48h','','Name,Address,Phone,Email,Social Media,Photos','c'],

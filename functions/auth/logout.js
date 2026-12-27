@@ -1,7 +1,7 @@
-import { handleHubLogout, handleOptionsDisallowed } from '../_lib/hubAuth.js';
+import { auth, handleOptionsDisallowed } from '../_lib/site.js';
 
 export function onRequestPost({ request, env }) {
-  return handleHubLogout(request, env);
+  return auth.handleHubLogout(request, env);
 }
 
 export function onRequestOptions({ request }) {

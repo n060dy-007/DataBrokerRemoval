@@ -1,7 +1,7 @@
-import { handleOptionsDisallowed, handleRestoreUserConfig } from '../../../_lib/hubAuth.js';
+import { auth, handleOptionsDisallowed } from '../../../_lib/site.js';
 
 export function onRequestPost({ request, env }) {
-  return handleRestoreUserConfig(request, env);
+  return auth.handleRestoreUserConfig(request, env);
 }
 
 export function onRequestOptions({ request }) {

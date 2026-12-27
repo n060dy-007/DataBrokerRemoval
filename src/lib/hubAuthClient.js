@@ -1,3 +1,33 @@
+// GENERATED from login-profile-hub/packages/pages-auth/hubAuthClient.js. Do not edit here; edit the hub copy and run: npm run sites:sync-auth
+export const AUTH_ERROR_MESSAGES = {
+  denied: 'Sign-in was canceled at Profile Hub.',
+  missing_state: 'Sign-in session expired before returning. Please try again.',
+  invalid_state: 'Sign-in verification failed. Please start again.',
+  token_exchange_failed: 'Could not complete sign-in with Profile Hub. Please try again.',
+  missing_tokens: 'Profile Hub did not return required session tokens.',
+  verification_failed: 'Could not verify your Profile Hub session.',
+  invalid_id_token: 'Profile Hub identity signature check failed.',
+  unconfigured: 'Profile Hub login is not configured on this environment.',
+};
+
+export function initialsFor(auth) {
+  const src =
+    auth?.profile?.displayName || auth?.profile?.username || auth?.user?.email || 'U';
+  const parts = src.trim().split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return src.slice(0, 2).toUpperCase();
+}
+
+export function formatTimestamp(ts) {
+  if (!ts || !Number.isFinite(Number(ts))) return '';
+  try {
+    const ms = Number(ts) > 1e12 ? Number(ts) : Number(ts) * 1000;
+    return new Date(ms).toLocaleString();
+  } catch (err) {
+    return err ? '' : '';
+  }
+}
+
 export function getHubLoginUrl(nextPath = '/') {
   const safe =
     typeof nextPath === 'string' &&
@@ -24,6 +54,19 @@ const DEFAULT_AUTH_STATE = {
   zeroTrust: null,
 };
 
+async function configRequest(url, options) {
+  const res = await fetch(url, { credentials: 'same-origin', ...options });
+  const data = await res.json().catch(() => ({ ok: false, error: 'invalid_response' }));
+  if (!res.ok || !data?.ok) {
+    return {
+      ok: false,
+      error: data?.error || `http_${res.status}`,
+      currentVersion: data?.currentVersion,
+    };
+  }
+  return data;
+}
+
 export async function fetchHubAuth() {
   try {
     const res = await fetch('/api/auth/me', {
@@ -49,33 +92,21 @@ export async function fetchHubAuth() {
   }
 }
 
-export async function fetchSyncedVaultConfig() {
-  const res = await fetch('/api/auth/config', {
+export function fetchSyncedConfig() {
+  return configRequest('/api/auth/config', {
     method: 'GET',
-    credentials: 'same-origin',
     headers: { Accept: 'application/json' },
   });
-  const data = await res.json().catch(() => ({ ok: false, error: 'invalid_response' }));
-  if (!res.ok || !data?.ok) {
-    return { ok: false, error: data?.error || `http_${res.status}` };
-  }
-  return data;
 }
 
-export async function saveSyncedVaultConfig({
-  settings,
-  expectedVersion,
-  changeSummary,
-  csrfToken,
-}) {
+export function saveSyncedConfig({ settings, expectedVersion, changeSummary, csrfToken }) {
   const payload = {
     settings,
     ...(Number.isInteger(expectedVersion) ? { expectedVersion } : {}),
     ...(changeSummary ? { changeSummary } : {}),
   };
-  const res = await fetch('/api/auth/config', {
+  return configRequest('/api/auth/config', {
     method: 'PUT',
-    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -83,25 +114,11 @@ export async function saveSyncedVaultConfig({
     },
     body: JSON.stringify(payload),
   });
-  const data = await res.json().catch(() => ({ ok: false, error: 'invalid_response' }));
-  if (!res.ok || !data?.ok) {
-    return {
-      ok: false,
-      error: data?.error || `http_${res.status}`,
-      currentVersion: data?.currentVersion,
-    };
-  }
-  return data;
 }
 
-export async function restoreSyncedVaultConfig({
-  targetVersion,
-  expectedVersion,
-  csrfToken,
-}) {
-  const res = await fetch('/api/auth/config/restore', {
+export function restoreSyncedConfig({ targetVersion, expectedVersion, csrfToken }) {
+  return configRequest('/api/auth/config/restore', {
     method: 'POST',
-    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -112,15 +129,6 @@ export async function restoreSyncedVaultConfig({
       ...(Number.isInteger(expectedVersion) ? { expectedVersion } : {}),
     }),
   });
-  const data = await res.json().catch(() => ({ ok: false, error: 'invalid_response' }));
-  if (!res.ok || !data?.ok) {
-    return {
-      ok: false,
-      error: data?.error || `http_${res.status}`,
-      currentVersion: data?.currentVersion,
-    };
-  }
-  return data;
 }
 
 export async function signOutFromHub(csrfToken) {
