@@ -6,7 +6,9 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import BrokerCard from './components/BrokerCard';
+import LoginLanding from './components/LoginLanding';
 import ProfileAccountModal from './components/ProfileAccountModal';
+import { fetchBrokers } from './lib/brokersClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
 import { generateEmailTemplate, createGmailDraft, copyBatchDrafts, copyToClipboard } from './utils/simulator';
 import { saveState, loadState, clearState } from './utils/storage';
@@ -58,8 +60,10 @@ const App = () => {
   const [isLoaded, setIsLoaded] = useState(false);
 
   const [hubAuth, setHubAuth] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [loggedOutNotice, setLoggedOutNotice] = useState(false);
 
   const [brokers, setBrokers] = useState([]);
   const [categories, setCategories] = useState({});
@@ -77,22 +81,70 @@ const App = () => {
   }, []);
 
   useEffect(() => {
-    let mounted = true;
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const errParam = params.get('auth_error');
+    const loggedOutParam = params.get('logged_out');
+    let dirty = false;
+    if (errParam) {
+      setAuthError(errParam);
+      params.delete('auth_error');
+      dirty = true;
+    }
+    if (loggedOutParam) {
+      setLoggedOutNotice(true);
+      params.delete('logged_out');
+      dirty = true;
+    }
+    if (dirty) {
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
+      );
+    }
+    fetchHubAuth().then((data) => {
+      if (!active) return;
+      setHubAuth(data);
+      setAuthLoading(false);
+    });
+    return () => { active = false; };
+  }, []);
 
-    import('./data/brokers.js')
-      .then((mod) => {
-        if (!mounted) return;
-        setBrokers(mod.R || []);
-        setCategories(mod.CM || {});
+  const isAuthenticated = Boolean(hubAuth?.authenticated);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setBrokers([]);
+      setCategories({});
+      setDataLoading(true);
+      setDataError(null);
+      setIsLoaded(false);
+      return undefined;
+    }
+
+    let mounted = true;
+    setDataLoading(true);
+    setDataError(null);
+
+    fetchBrokers().then((res) => {
+      if (!mounted) return;
+      if (res.unauthorized) {
+        setHubAuth((prev) =>
+          prev ? { ...prev, authenticated: false, user: null, profile: null } : prev
+        );
+        return;
+      }
+      if (!res.ok) {
+        setDataError('Failed to load the data broker list. Reload the page to try again.');
         setDataLoading(false);
-      })
-      .catch((err) => {
-        console.error('Failed to load broker data', err);
-        if (mounted) {
-          setDataError('Failed to load the data broker list. Reload the page to try again.');
-          setDataLoading(false);
-        }
-      });
+        return;
+      }
+      setBrokers(res.brokers);
+      setCategories(res.categories);
+      setDataLoading(false);
+    });
 
     const saved = loadState();
     if (saved) {
@@ -104,28 +156,7 @@ const App = () => {
     setIsLoaded(true);
 
     return () => { mounted = false; };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const params = new URLSearchParams(window.location.search);
-    const errParam = params.get('auth_error');
-    if (errParam) {
-      setAuthError(errParam);
-      setAuthModalOpen(true);
-      params.delete('auth_error');
-      const nextSearch = params.toString();
-      window.history.replaceState(
-        {},
-        '',
-        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
-      );
-    }
-    fetchHubAuth().then((data) => {
-      if (active) setHubAuth(data);
-    });
-    return () => { active = false; };
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!showSimulator) return undefined;
@@ -163,10 +194,10 @@ const App = () => {
   }, []);
 
   useEffect(() => {
-    if (isLoaded) {
+    if (isAuthenticated && isLoaded) {
       saveState({ progress, notes, userInfo: userData, activityLog });
     }
-  }, [progress, notes, userData, activityLog, isLoaded]);
+  }, [progress, notes, userData, activityLog, isLoaded, isAuthenticated]);
 
   const stats = useMemo(() => {
     const total = brokers.length;
@@ -314,6 +345,52 @@ const App = () => {
   };
 
   const currentTemplate = selectedBroker ? generateEmailTemplate(selectedBroker, userData) : null;
+
+  if (authLoading) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        background: '#060606',
+        color: '#e2e8f0',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontFamily: 'system-ui, sans-serif'
+      }}>
+        <div style={{ textAlign: 'center' }}>
+          <div style={{
+            width: 48,
+            height: 48,
+            margin: '0 auto 20px',
+            borderRadius: 14,
+            background: 'rgba(37, 99, 235, 0.12)',
+            border: '1px solid rgba(37, 99, 235, 0.25)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          }}>
+            <Shield color="#3b82f6" size={24} />
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.12em', color: '#60a5fa', marginBottom: 6 }}>
+            d4t4.win
+          </div>
+          <div style={{ fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em' }}>
+            Checking session...
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <LoginLanding
+        hubAuth={hubAuth}
+        authError={authError}
+        loggedOut={loggedOutNotice}
+      />
+    );
+  }
 
   if (!isLoaded || dataLoading) {
     return (

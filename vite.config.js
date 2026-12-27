@@ -16,8 +16,6 @@ export default defineConfig({
           'react-vendor': ['react', 'react-dom'],
           'motion-vendor': ['framer-motion'],
           'icons-vendor': ['lucide-react'],
-          // Data will be its own chunk (loaded on demand)
-          'broker-data': ['./src/data/brokers.js'],
         },
       },
     },

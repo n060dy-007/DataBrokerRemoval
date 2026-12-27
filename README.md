@@ -2,7 +2,7 @@
 
 Track opt-out progress and generate CCPA/GDPR deletion request emails across **679 data brokers** (`src/data/brokers.js`).
 
-Data stays in your browser's `localStorage` by default. You can optionally sign in via **Profile Hub** (`auth.aisecurity.win`) or Cloudflare Zero Trust to save encrypted, versioned backups of your progress, notes, profile details, and activity log.
+Access requires signing in via **Profile Hub** (`auth.aisecurity.win`) or Cloudflare Zero Trust. Once authenticated, progress, notes, profile details, and activity logs stay in your browser's `localStorage` by default, with encrypted, versioned cloud backups available through Profile Hub.
 
 ## Features
 - Search and filter 679 data brokers by category, opt-out difficulty, and priority (`Crucial`)
@@ -45,4 +45,5 @@ Push to `main` to trigger the connected Cloudflare Pages build (`databrokerremov
 Pages Functions live under `functions/`:
 - `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout`
 - `GET /api/auth/me`
+- `GET /api/brokers` (requires authenticated session or Cloudflare Zero Trust)
 - `GET / PUT /api/auth/config`, `POST /api/auth/config/restore`
