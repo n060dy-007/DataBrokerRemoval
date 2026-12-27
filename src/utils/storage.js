@@ -31,6 +31,7 @@ export const saveState = (state, userId) => {
       },
       activityLog: (state.activityLog || []).slice(0, 100),
       universalOptOuts: state.universalOptOuts || {},
+      timestamps: state.timestamps || {},
     };
     localStorage.setItem(key, JSON.stringify(dataToSave));
   } catch (error) {

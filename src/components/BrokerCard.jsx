@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check, Layers } from 'lucide-react';
+import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check, Layers, Clock } from 'lucide-react';
+import { daysSince } from '../utils/deadlines';
 
 const safeOptOutUrl = (raw) => {
   if (typeof raw !== 'string') return null;
@@ -16,9 +17,11 @@ const BrokerCard = ({
   status = 'notstarted',
   note = '',
   network = null,
+  timestampEntry = null,
   selected = false,
   onToggleSelect,
   onSimulate,
+  onEscalate,
   onStatusChange,
   onCascadeStatus,
   onNoteChange
@@ -50,6 +53,12 @@ const BrokerCard = ({
     pending: 'In Progress',
     notstarted: 'Not Started'
   };
+
+  const pendingDays = status === 'pending' ? daysSince(timestampEntry?.requestedAt) : null;
+  const completedDays = status === 'done' ? daysSince(timestampEntry?.completedAt) : null;
+  const isOverdueCcpa = pendingDays !== null && pendingDays > 45;
+  const isOverdueGdpr = pendingDays !== null && pendingDays > 30 && pendingDays <= 45;
+  const isRecheckDue = completedDays !== null && completedDays >= 90;
 
   return (
     <div
@@ -158,6 +167,45 @@ const BrokerCard = ({
           </div>
         </div>
       </div>
+
+      {(pendingDays !== null || completedDays !== null) && (
+        <div className="px-5 pb-3">
+          <div className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[10px] ${
+            isOverdueCcpa
+              ? 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+              : isOverdueGdpr
+                ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                : isRecheckDue
+                  ? 'bg-purple-500/15 border-purple-500/30 text-purple-200'
+                  : 'bg-white/5 border-white/10 text-slate-400'
+          }`}>
+            <span className="inline-flex items-center gap-1 font-medium">
+              <Clock size={10} />
+              {pendingDays !== null && (
+                isOverdueCcpa
+                  ? `Overdue: ${pendingDays}d (>45d CCPA)`
+                  : isOverdueGdpr
+                    ? `Overdue: ${pendingDays}d (>30d GDPR)`
+                    : `Requested ${pendingDays}d ago`
+              )}
+              {completedDays !== null && (
+                isRecheckDue
+                  ? `Re-check due (${completedDays}d)`
+                  : `Completed ${completedDays}d ago`
+              )}
+            </span>
+            {(isOverdueCcpa || isOverdueGdpr) && onEscalate && (
+              <button
+                type="button"
+                onClick={() => onEscalate(broker)}
+                className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-100 font-semibold transition-colors"
+              >
+                Escalate
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {network && network.count >= 2 && onCascadeStatus && (
         <div className="px-5 pb-3">

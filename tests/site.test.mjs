@@ -23,6 +23,7 @@ import {
   sanitizeFilename,
 } from '../src/utils/simulator.js';
 import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
+import { computeComplianceBuckets, updateTimestampsForStatus } from '../src/utils/deadlines.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
 import { UNIVERSAL_OPT_OUTS, UNIVERSAL_OPT_OUT_CATEGORIES } from '../src/data/universalOptOuts.js';
@@ -113,6 +114,15 @@ test('normalizeSettings accepts valid vault payload and rejects unknown keys/bad
   const tooManyUniversal = {};
   for (let i = 0; i < 51; i += 1) tooManyUniversal[`u${i}`] = 'done';
   assert.equal(normalizeSettings({ universalOptOuts: tooManyUniversal }).ok, false);
+
+  assert.equal(
+    normalizeSettings({
+      timestamps: { spokeo: { requestedAt: '2026-10-01T00:00:00.000Z', completedAt: '2026-11-01T00:00:00Z' } },
+    }).ok,
+    true,
+  );
+  assert.equal(normalizeSettings({ timestamps: { spokeo: { requestedAt: 'not-a-date' } } }).ok, false);
+  assert.equal(normalizeSettings({ timestamps: { spokeo: { extra: '2026-10-01T00:00:00Z' } } }).ok, false);
 });
 
 test('all Pages route modules export expected HTTP handlers and reject disallowed methods', () => {
@@ -489,4 +499,37 @@ test('universalOptOuts catalog has unique IDs, valid categories, and HTTPS URLs'
     assert.equal(new URL(item.url).protocol, 'https:');
     assert.ok(item.name && item.summary && item.duration && item.impact);
   }
+});
+
+test('deadlines helpers update timestamps and bucket overdue/recheck brokers', () => {
+  const nowIso = '2026-12-27T12:00:00.000Z';
+  const nowMs = Date.parse(nowIso);
+  let ts = updateTimestampsForStatus({}, 'b1', 'pending', '2026-11-01T12:00:00.000Z');
+  assert.equal(ts.b1.requestedAt, '2026-11-01T12:00:00.000Z');
+  // Re-marking pending preserves original requestedAt
+  ts = updateTimestampsForStatus(ts, 'b1', 'pending', nowIso);
+  assert.equal(ts.b1.requestedAt, '2026-11-01T12:00:00.000Z');
+  ts = updateTimestampsForStatus(ts, 'b1', 'done', nowIso);
+  assert.equal(ts.b1.completedAt, nowIso);
+  ts = updateTimestampsForStatus(ts, 'b1', 'notstarted', nowIso);
+  assert.equal(ts.b1, undefined);
+
+  const brokers = [
+    ['ccpa_late', 'Late CCPA'],
+    ['gdpr_late', 'Late GDPR'],
+    ['rc90', 'Recheck 90'],
+    ['rc180', 'Recheck 180'],
+  ];
+  const progress = { ccpa_late: 'pending', gdpr_late: 'pending', rc90: 'done', rc180: 'done' };
+  const dates = {
+    ccpa_late: { requestedAt: new Date(nowMs - 50 * 86400000).toISOString() },
+    gdpr_late: { requestedAt: new Date(nowMs - 35 * 86400000).toISOString() },
+    rc90: { completedAt: new Date(nowMs - 95 * 86400000).toISOString() },
+    rc180: { completedAt: new Date(nowMs - 190 * 86400000).toISOString() },
+  };
+  const buckets = computeComplianceBuckets(brokers, progress, dates, nowMs);
+  assert.deepEqual(buckets.overdueCcpa.map((x) => x.broker[0]), ['ccpa_late']);
+  assert.deepEqual(buckets.overdueGdpr.map((x) => x.broker[0]), ['gdpr_late']);
+  assert.deepEqual(buckets.recheck90.map((x) => x.broker[0]), ['rc90']);
+  assert.deepEqual(buckets.recheck180.map((x) => x.broker[0]), ['rc180']);
 });

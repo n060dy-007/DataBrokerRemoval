@@ -19,6 +19,7 @@ import {
   downloadEmlDraft,
 } from './utils/simulator';
 import { filterAndSortBrokers } from './utils/brokerFilters';
+import { computeComplianceBuckets, updateTimestampsForStatus } from './utils/deadlines';
 import { saveState, loadState, clearState, clearLegacyState, clearAllStates } from './utils/storage';
 
 const VIEW_META = {
@@ -87,6 +88,7 @@ const App = () => {
 
   const [progress, setProgress] = useState({});
   const [notes, setNotes] = useState({});
+  const [timestamps, setTimestamps] = useState({});
   const [userData, setUserData] = useState(EMPTY_USER_DATA);
   const [activityLog, setActivityLog] = useState([]);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -168,6 +170,7 @@ const App = () => {
       setIsLoaded(false);
       setProgress({});
       setNotes({});
+      setTimestamps({});
       setUserData(EMPTY_USER_DATA);
       setActivityLog([]);
       setSelectedBroker(null);
@@ -204,6 +207,7 @@ const App = () => {
     const saved = loadState(authScopeId);
     setProgress(saved?.progress && typeof saved.progress === 'object' ? saved.progress : {});
     setNotes(saved?.notes && typeof saved.notes === 'object' ? saved.notes : {});
+    setTimestamps(saved?.timestamps && typeof saved.timestamps === 'object' ? saved.timestamps : {});
     setUserData(
       saved?.userInfo && typeof saved.userInfo === 'object'
         ? { ...EMPTY_USER_DATA, ...saved.userInfo }
@@ -238,7 +242,8 @@ const App = () => {
     userInfo: userData,
     activityLog: activityLog.slice(0, 100),
     universalOptOuts: universalProgress,
-  }), [progress, notes, userData, activityLog, universalProgress]);
+    timestamps,
+  }), [progress, notes, userData, activityLog, universalProgress, timestamps]);
 
   const applySyncedVault = useCallback((settings) => {
     if (!settings || typeof settings !== 'object') return;
@@ -257,6 +262,9 @@ const App = () => {
     if (settings.universalOptOuts && typeof settings.universalOptOuts === 'object') {
       setUniversalProgress(settings.universalOptOuts);
     }
+    if (settings.timestamps && typeof settings.timestamps === 'object') {
+      setTimestamps(settings.timestamps);
+    }
   }, []);
 
   useEffect(() => {
@@ -267,9 +275,10 @@ const App = () => {
         userInfo: userData,
         activityLog,
         universalOptOuts: universalProgress,
+        timestamps,
       }, authScopeId);
     }
-  }, [progress, notes, userData, activityLog, universalProgress, isLoaded, isAuthenticated, authScopeId]);
+  }, [progress, notes, userData, activityLog, universalProgress, timestamps, isLoaded, isAuthenticated, authScopeId]);
 
   const stats = useMemo(() => {
     const total = brokers.length;
@@ -320,6 +329,17 @@ const App = () => {
     setSortBy('priority');
   };
 
+  const addLog = useCallback((brokerName, action, details) => {
+    const entry = {
+      id: createLogId(),
+      timestamp: new Date().toISOString(),
+      broker: brokerName,
+      action,
+      details
+    };
+    setActivityLog((prev) => [entry, ...prev].slice(0, 100));
+  }, []);
+
   const handleUniversalStatus = useCallback((item, nextStatus) => {
     setUniversalProgress((prev) => ({ ...prev, [item.id]: nextStatus }));
     const label = nextStatus === 'done' ? 'Completed' : nextStatus === 'pending' ? 'In Progress' : 'Not Started';
@@ -340,8 +360,13 @@ const App = () => {
     universalItems.filter((item) => universalProgress[item.id] === 'done').length
   ), [universalItems, universalProgress]);
 
+  const complianceBuckets = useMemo(() => (
+    computeComplianceBuckets(brokers, progress, timestamps)
+  ), [brokers, progress, timestamps]);
+
   const handleStatusChange = useCallback((id, status) => {
     setProgress((prev) => ({ ...prev, [id]: status }));
+    setTimestamps((prev) => updateTimestampsForStatus(prev, id, status));
   }, []);
 
   const handleNoteChange = useCallback((id, note) => {
@@ -366,6 +391,7 @@ const App = () => {
       for (const bid of network.brokerIds) next[bid] = nextStatus;
       return next;
     });
+    setTimestamps((prev) => updateTimestampsForStatus(prev, network.brokerIds, nextStatus));
     const label = nextStatus === 'done' ? 'Removed' : nextStatus === 'pending' ? 'In Progress' : 'Not Started';
     const entry = {
       id: createLogId(),
@@ -378,18 +404,13 @@ const App = () => {
     showToast(`Updated ${network.count} brokers in ${network.name} to ${label}.`, 'success');
   }, [showToast]);
 
-  const addLog = useCallback((brokerName, action, details) => {
-    const entry = {
-      id: createLogId(),
-      timestamp: new Date().toISOString(),
-      broker: brokerName,
-      action,
-      details
-    };
-    setActivityLog((prev) => [entry, ...prev].slice(0, 100));
-  }, []);
-
   const handleSimulate = (broker) => {
+    setSelectedBroker(broker);
+    setShowSimulator(true);
+  };
+
+  const handleEscalate = (broker) => {
+    setTemplateFramework('escalation');
     setSelectedBroker(broker);
     setShowSimulator(true);
   };
@@ -449,6 +470,7 @@ const App = () => {
       for (const b of targetBrokers) next[b[0]] = 'pending';
       return next;
     });
+    setTimestamps((prev) => updateTimestampsForStatus(prev, targetBrokers.map((b) => b[0]), 'pending', nowIso));
     setActivityLog((prev) => [
       ...targetBrokers.map((b, idx) => ({
         id: createLogId(idx),
@@ -490,6 +512,7 @@ const App = () => {
       for (const id of ids) next[id] = nextStatus;
       return next;
     });
+    setTimestamps((prev) => updateTimestampsForStatus(prev, ids, nextStatus));
     const label = nextStatus === 'done' ? 'Removed' : nextStatus === 'pending' ? 'In Progress' : 'Not Started';
     addLog(`Bulk Update (${ids.length} brokers)`, 'Status Updated', `Marked selected as ${label}`);
     showToast(`Marked ${ids.length} selected ${ids.length === 1 ? 'broker' : 'brokers'} as ${label}.`, 'success');
@@ -522,6 +545,7 @@ const App = () => {
       for (const b of targetBrokers) next[b[0]] = 'pending';
       return next;
     });
+    setTimestamps((prev) => updateTimestampsForStatus(prev, targetBrokers.map((b) => b[0]), 'pending', nowIso));
     setActivityLog((prev) => [
       ...targetBrokers.map((b, idx) => ({
         id: createLogId(idx),
@@ -961,6 +985,66 @@ const App = () => {
                       </button>
                     </div>
                   </div>
+
+                  {(complianceBuckets.overdueCcpa.length > 0
+                    || complianceBuckets.overdueGdpr.length > 0
+                    || complianceBuckets.recheck90.length > 0
+                    || complianceBuckets.recheck180.length > 0) && (
+                    <div className="glass p-6 rounded-2xl space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-white">Compliance Deadlines &amp; Re-Checks</h3>
+                        <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                          {complianceBuckets.overdueCcpa.length > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-200">
+                              {complianceBuckets.overdueCcpa.length} Overdue &gt;45d
+                            </span>
+                          )}
+                          {complianceBuckets.overdueGdpr.length > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200">
+                              {complianceBuckets.overdueGdpr.length} Overdue &gt;30d
+                            </span>
+                          )}
+                          {(complianceBuckets.recheck90.length + complianceBuckets.recheck180.length) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-200">
+                              {complianceBuckets.recheck90.length + complianceBuckets.recheck180.length} Re-check 90d+
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="divide-y divide-white/10">
+                        {[...complianceBuckets.overdueCcpa, ...complianceBuckets.overdueGdpr].slice(0, 5).map((item) => (
+                          <div key={item.broker[0]} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <span className="font-semibold text-white">{item.broker[1]}</span>
+                              <span className="ml-2 text-rose-300">{item.days}d pending</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleEscalate(item.broker)}
+                              className="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 font-semibold shrink-0"
+                            >
+                              Draft Escalation
+                            </button>
+                          </div>
+                        ))}
+                        {[...complianceBuckets.recheck180, ...complianceBuckets.recheck90].slice(0, 3).map((item) => (
+                          <div key={item.broker[0]} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <span className="font-semibold text-white">{item.broker[1]}</span>
+                              <span className="ml-2 text-purple-300">Completed {item.days}d ago</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleStatusChange(item.broker[0], 'pending')}
+                              className="px-3 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-200 font-semibold shrink-0"
+                            >
+                              Start Re-Check
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="glass p-6 rounded-2xl flex flex-col">
@@ -1177,9 +1261,11 @@ const App = () => {
                     status={progress[broker[0]]}
                     note={notes[broker[0]]}
                     network={brokerNetworkMap[broker[0]]}
+                    timestampEntry={timestamps[broker[0]]}
                     selected={selectedIds.has(broker[0])}
                     onToggleSelect={toggleSelectBroker}
                     onSimulate={handleSimulate}
+                    onEscalate={handleEscalate}
                     onStatusChange={handleStatusChange}
                     onCascadeStatus={handleCascadeStatus}
                     onNoteChange={handleNoteChange}

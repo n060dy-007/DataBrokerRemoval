@@ -10,7 +10,9 @@ const MAX_BROKER_ENTRIES = 1500;
 const MAX_PREFERENCE_ENTRIES = 50;
 const MAX_UNIVERSAL_ENTRIES = 50;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 const ALLOWED_PROGRESS_STATUSES = new Set(['notstarted', 'pending', 'done']);
+const ALLOWED_TIMESTAMP_FIELDS = ['requestedAt', 'completedAt'];
 const ALLOWED_SETTINGS_KEYS = [
   'progress',
   'notes',
@@ -18,6 +20,7 @@ const ALLOWED_SETTINGS_KEYS = [
   'activityLog',
   'preferences',
   'universalOptOuts',
+  'timestamps',
 ];
 const ALLOWED_USER_INFO_FIELDS = [
   'fullName',
@@ -153,6 +156,30 @@ export function normalizeSettings(raw) {
       universalOptOuts[k] = v;
     }
     out.universalOptOuts = universalOptOuts;
+  }
+  if (raw.timestamps !== undefined) {
+    if (!isPlainObject(raw.timestamps)) return { ok: false, error: 'invalid_timestamps' };
+    const entries = Object.entries(raw.timestamps);
+    if (entries.length > MAX_BROKER_ENTRIES) return { ok: false, error: 'invalid_timestamps' };
+    const timestamps = {};
+    for (const [k, v] of entries) {
+      if (!KEY_RE.test(k) || !isPlainObject(v)) {
+        return { ok: false, error: 'invalid_timestamps' };
+      }
+      if (findUnknownKeys(v, ALLOWED_TIMESTAMP_FIELDS).length > 0) {
+        return { ok: false, error: 'invalid_timestamps' };
+      }
+      const cleaned = {};
+      for (const field of ALLOWED_TIMESTAMP_FIELDS) {
+        if (v[field] === undefined) continue;
+        if (typeof v[field] !== 'string' || !ISO_DATE_RE.test(v[field]) || Number.isNaN(Date.parse(v[field]))) {
+          return { ok: false, error: 'invalid_timestamps' };
+        }
+        cleaned[field] = v[field];
+      }
+      timestamps[k] = cleaned;
+    }
+    out.timestamps = timestamps;
   }
   return { ok: true, settings: out };
 }
