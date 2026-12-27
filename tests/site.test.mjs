@@ -16,6 +16,7 @@ import {
   loadState,
   saveState,
 } from '../src/utils/storage.js';
+import { generateEmailTemplate } from '../src/utils/simulator.js';
 
 function createMemoryStorage() {
   const store = new Map();
@@ -275,4 +276,22 @@ test('localStorage helpers isolate state per user and clear scoped and legacy ke
       delete globalThis.localStorage;
     }
   }
+});
+
+test('generateEmailTemplate sanitizes CRLF in subject and unsafe chars in mailto recipient', () => {
+  const broker = ['test', 'Test Broker', 'P', 'h', 'https://example.com/optout', 'e', 'e', '1d', 'privacy@example.com?cc=evil@bad.test\r\n&bcc=x"y<z>\' '];
+  const tpl = generateEmailTemplate(broker, {
+    fullName: 'Ada\r\nBcc: evil@bad.test',
+    email: 'ada@example.com',
+  });
+  assert.equal(/[\r\n]/.test(tpl.subject), false);
+  assert.equal(tpl.to, 'privacy@example.comcc=evil@bad.testbcc=xyz');
+  assert.equal(tpl.mailto.startsWith('mailto:privacy@example.comcc=evil@bad.testbcc=xyz?subject='), true);
+  assert.equal(/[\r\n]/.test(tpl.mailto), false);
+  assert.equal(tpl.mailto.includes('?cc='), false);
+
+  const emptyEmailBroker = ['test2', 'Test 2', 'P', 'h', 'https://example.com/optout', 'e', 'e', '1d', ' ?&<>'];
+  const tpl2 = generateEmailTemplate(emptyEmailBroker, { fullName: 'Ada', email: 'ada@example.com' });
+  assert.equal(tpl2.to, 'privacy@data-broker.com');
+  assert.equal(tpl2.mailto.startsWith('mailto:privacy@data-broker.com?subject='), true);
 });

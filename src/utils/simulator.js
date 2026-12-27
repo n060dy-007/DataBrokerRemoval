@@ -6,7 +6,8 @@ export const generateEmailTemplate = (broker, userData) => {
   const [, name, , , url, , , , email] = broker;
   const { fullName, email: userEmail, phone, address, city, state } = userData;
 
-  const subject = `Data Deletion Request Under CCPA/GDPR - ${fullName || '[Your Name]'}`;
+  const rawSubject = `Data Deletion Request Under CCPA/GDPR - ${fullName || '[Your Name]'}`;
+  const subject = rawSubject.replace(/[\r\n]+/g, ' ').trim();
 
   const body = `To whom it may concern at ${name},
 
@@ -45,11 +46,14 @@ Generated via d4t4.win Data Broker Removal`;
     }
   }
 
+  const safeRecipient =
+    String(recipient).replace(/[\r\n?&<>'"\s]/g, '') || 'privacy@data-broker.com';
+
   return {
-    to: recipient,
+    to: safeRecipient,
     subject,
     body,
-    mailto: `mailto:${recipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+    mailto: `mailto:${safeRecipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
   };
 };
 

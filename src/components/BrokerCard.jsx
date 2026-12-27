@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
 import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check } from 'lucide-react';
 
+const safeOptOutUrl = (raw) => {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+};
+
 const BrokerCard = ({
   broker,
   status = 'notstarted',
@@ -10,6 +20,7 @@ const BrokerCard = ({
   onNoteChange
 }) => {
   const [id, name, , , url, method, diff, time, email, types, priority] = broker;
+  const optOutUrl = safeOptOutUrl(url);
   const [isExpanded, setIsExpanded] = useState(false);
 
   const difficultyStyles = {
@@ -146,15 +157,21 @@ const BrokerCard = ({
       </div>
 
       <div className="p-5 pt-0 mt-auto flex gap-2">
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex-1 bg-white/5 hover:bg-white/10 text-white py-2.5 rounded-lg flex-center gap-2 transition-colors text-xs font-semibold border border-white/10"
-        >
-          <ExternalLink size={14} />
-          Opt-Out Page
-        </a>
+        {optOutUrl ? (
+          <a
+            href={optOutUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex-1 bg-white/5 hover:bg-white/10 text-white py-2.5 rounded-lg flex-center gap-2 transition-colors text-xs font-semibold border border-white/10"
+          >
+            <ExternalLink size={14} />
+            Opt-Out Page
+          </a>
+        ) : (
+          <div className="flex-1 bg-slate-900/50 text-slate-400 py-2.5 rounded-lg flex-center gap-2 text-[11px] font-medium border border-white/10">
+            Invalid URL
+          </div>
+        )}
 
         {method === 'e' || email ? (
           <button
