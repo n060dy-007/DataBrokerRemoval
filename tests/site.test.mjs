@@ -17,6 +17,7 @@ import {
   saveState,
 } from '../src/utils/storage.js';
 import { generateEmailTemplate } from '../src/utils/simulator.js';
+import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
 import { CM, R } from '../src/data/brokers.js';
 
 function createMemoryStorage() {
@@ -331,4 +332,52 @@ test('broker dataset satisfies schema and uniqueness invariants', () => {
     assert.ok(typeof types === 'string' && types.trim().length > 0, `empty types for ${id}`);
     assert.equal(validPrio.has(prio), true, `invalid priority for ${id}: ${prio}`);
   }
+});
+
+test('brokerFilters supports deep search, status/risk/method filters, and sorting', () => {
+  assert.equal(extractHostname('https://www.Example.COM/optout'), 'example.com');
+  assert.equal(parseTurnaroundHours('24–48h'), 24);
+  assert.equal(parseTurnaroundHours('3–7d'), 72);
+  assert.equal(parseTurnaroundHours('1–2w'), 168);
+  assert.equal(parseTurnaroundHours('Instant'), 0);
+
+  const sample = [
+    ['a', 'Alpha Data', 'M', 'l', 'https://www.alpha-example.com/opt', 'w', 'h', '30–45d', '', 'Purchase History', 'n'],
+    ['b', 'Beta Check', 'K', 'h', 'https://beta-privacy.example.org/del', 'e', 'e', '24–48h', 'privacy@beta.example.org', 'Criminal Records,Photos', 'c'],
+    ['c', 'Gamma Ads', 'A', 'm', 'https://gamma.example.net/out', 'w', 'm', '7–14d', '', 'GPS Location,Ad ID', 'h'],
+  ];
+  const progress = { a: 'done', c: 'pending' };
+
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { searchTerm: 'photos' }).map((x) => x[0]),
+    ['b'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { searchTerm: 'alpha-example.com' }).map((x) => x[0]),
+    ['a'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { statusFilter: 'notstarted' }).map((x) => x[0]),
+    ['b'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { riskFilter: 'h' }).map((x) => x[0]),
+    ['b'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { methodFilter: 'e' }).map((x) => x[0]),
+    ['b'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { methodFilter: 'w', sortBy: 'turnaround' }).map((x) => x[0]),
+    ['c', 'a'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { sortBy: 'name' }).map((x) => x[0]),
+    ['a', 'b', 'c'],
+  );
+  assert.deepEqual(
+    filterAndSortBrokers(sample, progress, { sortBy: 'difficulty' }).map((x) => x[0]),
+    ['b', 'c', 'a'],
+  );
 });

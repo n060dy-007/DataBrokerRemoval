@@ -11,6 +11,7 @@ import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
 import { generateEmailTemplate, createGmailDraft, copyBatchDrafts, copyToClipboard } from './utils/simulator';
+import { filterAndSortBrokers } from './utils/brokerFilters';
 import { saveState, loadState, clearState, clearLegacyState, clearAllStates } from './utils/storage';
 
 const VIEW_META = {
@@ -47,7 +48,12 @@ const App = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [category, setCategory] = useState('ALL');
   const [difficulty, setDifficulty] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [riskFilter, setRiskFilter] = useState('ALL');
+  const [methodFilter, setMethodFilter] = useState('ALL');
+  const [sortBy, setSortBy] = useState('priority');
   const [priorityOnly, setPriorityOnly] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(48);
   const [showSimulator, setShowSimulator] = useState(false);
   const [selectedBroker, setSelectedBroker] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -225,22 +231,44 @@ const App = () => {
     return { total, removed, pending, remaining, progressPct, crucialCount };
   }, [brokers, progress]);
 
-  const filteredBrokers = useMemo(() => {
-    const q = searchTerm.toLowerCase();
-    return brokers
-      .filter((b) => {
-        const nameMatch = b[1].toLowerCase().includes(q);
-        const categoryMatch = category === 'ALL' || b[2] === category;
-        const difficultyMatch = difficulty === 'ALL' || b[6] === difficulty;
-        const priorityMatch = !priorityOnly || b[10] === 'c';
-        return nameMatch && categoryMatch && difficultyMatch && priorityMatch;
-      })
-      .sort((a, b) => {
-        if (a[10] === 'c' && b[10] !== 'c') return -1;
-        if (a[10] !== 'c' && b[10] === 'c') return 1;
-        return 0;
-      });
-  }, [brokers, searchTerm, category, difficulty, priorityOnly]);
+  const filteredBrokers = useMemo(() => (
+    filterAndSortBrokers(brokers, progress, {
+      searchTerm,
+      category,
+      difficulty,
+      statusFilter,
+      riskFilter,
+      methodFilter,
+      priorityOnly,
+      sortBy,
+    })
+  ), [brokers, progress, searchTerm, category, difficulty, statusFilter, riskFilter, methodFilter, priorityOnly, sortBy]);
+
+  useEffect(() => {
+    setVisibleCount(48);
+  }, [searchTerm, category, difficulty, statusFilter, riskFilter, methodFilter, priorityOnly, sortBy]);
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim()
+    || category !== 'ALL'
+    || difficulty !== 'ALL'
+    || statusFilter !== 'ALL'
+    || riskFilter !== 'ALL'
+    || methodFilter !== 'ALL'
+    || priorityOnly
+    || sortBy !== 'priority'
+  );
+
+  const clearAllFilters = () => {
+    setSearchTerm('');
+    setCategory('ALL');
+    setDifficulty('ALL');
+    setStatusFilter('ALL');
+    setRiskFilter('ALL');
+    setMethodFilter('ALL');
+    setPriorityOnly(false);
+    setSortBy('priority');
+  };
 
   const handleStatusChange = useCallback((id, status) => {
     setProgress((prev) => ({ ...prev, [id]: status }));
@@ -722,10 +750,8 @@ const App = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          clearAllFilters();
                           setPriorityOnly(true);
-                          setCategory('ALL');
-                          setDifficulty('ALL');
-                          setSearchTerm('');
                           setCurrentView('brokers');
                         }}
                         className="w-full py-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-xs font-semibold hover:bg-emerald-500/25 transition-colors text-emerald-200"
@@ -772,23 +798,23 @@ const App = () => {
 
           {currentView === 'brokers' && (
             <div>
-              <div className="mb-8">
-                <div className="glass p-2 rounded-2xl flex flex-col md:flex-row gap-2">
-                  <div className="flex-1 relative flex items-center">
+              <div className="mb-6 space-y-3">
+                <div className="glass p-3 rounded-2xl space-y-2.5">
+                  <div className="relative flex items-center">
                     <Search className="absolute left-4 text-slate-400" size={18} />
                     <input
                       type="text"
-                      placeholder="Search data brokers (e.g., Acxiom, Spokeo)..."
+                      placeholder="Search name, data type, or domain..."
                       aria-label="Search data brokers"
-                      className="w-full bg-transparent border-none outline-none py-3 pl-11 pr-4 text-sm text-white placeholder-slate-500"
+                      className="w-full bg-black/30 border border-white/10 rounded-xl outline-none py-2.5 pl-11 pr-4 text-sm text-white placeholder-slate-500 focus:border-blue-500 transition-colors"
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                     />
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-2 items-center">
                     <select
                       aria-label="Filter by category"
-                      className="bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
+                      className="bg-black/50 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
                       value={category}
                       onChange={(e) => setCategory(e.target.value)}
                     >
@@ -798,8 +824,30 @@ const App = () => {
                       ))}
                     </select>
                     <select
+                      aria-label="Filter by status"
+                      className="bg-black/50 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Statuses</option>
+                      <option value="notstarted">Not Started</option>
+                      <option value="pending">In Progress</option>
+                      <option value="done">Removed</option>
+                    </select>
+                    <select
+                      aria-label="Filter by risk"
+                      className="bg-black/50 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
+                      value={riskFilter}
+                      onChange={(e) => setRiskFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Risk Levels</option>
+                      <option value="h">High Risk</option>
+                      <option value="m">Medium Risk</option>
+                      <option value="l">Low Risk</option>
+                    </select>
+                    <select
                       aria-label="Filter by difficulty"
-                      className="bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
+                      className="bg-black/50 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
                       value={difficulty}
                       onChange={(e) => setDifficulty(e.target.value)}
                     >
@@ -808,11 +856,33 @@ const App = () => {
                       <option value="m">Medium</option>
                       <option value="h">Hard</option>
                     </select>
+                    <select
+                      aria-label="Filter by method"
+                      className="bg-black/50 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
+                      value={methodFilter}
+                      onChange={(e) => setMethodFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Methods</option>
+                      <option value="e">Email Available</option>
+                      <option value="w">Web Form Only</option>
+                    </select>
+                    <select
+                      aria-label="Sort brokers"
+                      className="bg-black/50 border border-white/10 rounded-xl px-3.5 py-2 text-xs font-medium outline-none focus:border-blue-500 transition-colors cursor-pointer text-slate-200"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value)}
+                    >
+                      <option value="priority">Sort: Priority</option>
+                      <option value="risk">Sort: Risk (High → Low)</option>
+                      <option value="difficulty">Sort: Difficulty (Easy → Hard)</option>
+                      <option value="turnaround">Sort: Turnaround (Fast → Slow)</option>
+                      <option value="name">Sort: Name (A–Z)</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => setPriorityOnly((v) => !v)}
                       aria-pressed={priorityOnly}
-                      className={`px-4 py-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                      className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors ${
                         priorityOnly
                           ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
                           : 'bg-black/50 border-white/10 text-slate-300 hover:border-white/25'
@@ -820,12 +890,28 @@ const App = () => {
                     >
                       Crucial Only
                     </button>
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="px-3.5 py-2 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300 transition-colors"
+                      >
+                        Clear Filters
+                      </button>
+                    )}
                   </div>
+                </div>
+                <div className="flex items-center justify-between px-1 text-xs text-slate-400">
+                  <span>
+                    Showing <span className="text-slate-200 font-semibold">{Math.min(visibleCount, filteredBrokers.length)}</span> of{' '}
+                    <span className="text-slate-200 font-semibold">{filteredBrokers.length}</span> matches
+                    {filteredBrokers.length !== brokers.length ? ` (${brokers.length} total)` : ''}
+                  </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {filteredBrokers.slice(0, 80).map((broker) => (
+                {filteredBrokers.slice(0, visibleCount).map((broker) => (
                   <BrokerCard
                     key={broker[0]}
                     broker={broker}
@@ -838,15 +924,39 @@ const App = () => {
                 ))}
               </div>
 
-              {filteredBrokers.length > 80 && (
-                <div className="text-center mt-5 text-xs text-slate-400">
-                  Showing first 80 of {filteredBrokers.length} matches. Use search or filters to narrow results.
+              {filteredBrokers.length > visibleCount && (
+                <div className="flex flex-wrap items-center justify-center gap-3 mt-7">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((n) => n + 48)}
+                    className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
+                  >
+                    Load {Math.min(48, filteredBrokers.length - visibleCount)} More ({filteredBrokers.length - visibleCount} remaining)
+                  </button>
+                  {filteredBrokers.length - visibleCount <= 250 && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount(filteredBrokers.length)}
+                      className="px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold transition-colors"
+                    >
+                      Show All ({filteredBrokers.length})
+                    </button>
+                  )}
                 </div>
               )}
 
               {filteredBrokers.length === 0 && (
-                <div className="text-center py-24 glass rounded-2xl border-dashed border-white/15">
+                <div className="text-center py-24 glass rounded-2xl border-dashed border-white/15 space-y-3">
                   <p className="text-slate-400 text-sm font-medium">No brokers match your current filters.</p>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 transition-colors"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
                 </div>
               )}
             </div>

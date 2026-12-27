@@ -19,9 +19,15 @@ const BrokerCard = ({
   onStatusChange,
   onNoteChange
 }) => {
-  const [id, name, , , url, method, diff, time, email, types, priority] = broker;
+  const [id, name, , risk, url, method, diff, time, email, types, priority] = broker;
   const optOutUrl = safeOptOutUrl(url);
   const [isExpanded, setIsExpanded] = useState(false);
+
+  const riskBadge = {
+    h: { label: 'High Risk', cls: 'bg-rose-500/10 text-rose-300 border-rose-500/20' },
+    m: { label: 'Med Risk', cls: 'bg-amber-500/10 text-amber-300 border-amber-500/20' },
+    l: { label: 'Low Risk', cls: 'bg-slate-500/10 text-slate-300 border-white/10' },
+  }[risk] || { label: 'Med Risk', cls: 'bg-slate-500/10 text-slate-300 border-white/10' };
 
   const difficultyStyles = {
     e: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20',
@@ -53,9 +59,17 @@ const BrokerCard = ({
             <h3 className="text-base font-bold text-white truncate mb-1">{name}</h3>
             <div className="flex flex-wrap gap-2 items-center">
               <span className="text-[11px] font-medium text-slate-400">{time}</span>
+              <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none uppercase border ${riskBadge.cls}`}>
+                {riskBadge.label}
+              </span>
               {priority === 'c' && (
                 <span className="text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.5 rounded leading-none uppercase">
                   Crucial
+                </span>
+              )}
+              {priority === 'h' && (
+                <span className="text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded leading-none uppercase">
+                  High
                 </span>
               )}
             </div>
