@@ -8,6 +8,7 @@ import { motion } from 'framer-motion';
 import BrokerCard from './components/BrokerCard';
 import CustomBrokersPanel from './components/CustomBrokersPanel';
 import ExportCenter from './components/ExportCenter';
+import ExposureAnalytics from './components/ExposureAnalytics';
 import LoginLanding from './components/LoginLanding';
 import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
@@ -1140,6 +1141,17 @@ const App = () => {
                   </button>
                 </div>
               </div>
+
+              <ExposureAnalytics
+                brokers={allBrokers}
+                categories={categories}
+                progress={progress}
+                onSelectCategory={(code) => {
+                  clearAllFilters();
+                  setCategory(code);
+                  setCurrentView('brokers');
+                }}
+              />
             </div>
           )}
 

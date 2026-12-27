@@ -30,6 +30,7 @@ import {
   parseAndValidateBackupJson,
   sanitizeCsvCell,
 } from '../src/utils/exportUtils.js';
+import { computeCategoryBreakdown, computeExposureMetrics } from '../src/utils/riskScore.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
 import { UNIVERSAL_OPT_OUTS, UNIVERSAL_OPT_OUT_CATEGORIES } from '../src/data/universalOptOuts.js';
@@ -600,4 +601,30 @@ test('exportUtils neutralizes CSV formulas and validates JSON backup imports', (
     parseAndValidateBackupJson(JSON.stringify({ customBrokers: [{ id: 'custom_1', name: 'Bad', url: 'javascript:alert(1)' }] })).ok,
     false,
   );
+});
+
+test('riskScore computes weighted exposure metrics and category breakdowns', () => {
+  const sample = [
+    ['a', 'A', 'P', 'h', 'https://a.example', 'w', 'e', '24h', '', 'Name', 'c'], // weight 5
+    ['b', 'B', 'P', 'm', 'https://b.example', 'w', 'e', '24h', '', 'Name', 'n'], // weight 2
+    ['c', 'C', 'M', 'l', 'https://c.example', 'w', 'e', '24h', '', 'Name', 'n'], // weight 1
+  ];
+  const progress = { a: 'done', b: 'pending' };
+  const metrics = computeExposureMetrics(sample, progress);
+  assert.equal(metrics.totalWeight, 8);
+  assert.equal(metrics.removedWeight, 5);
+  assert.equal(metrics.pendingWeight, 2);
+  assert.equal(metrics.exposureReductionPct, 63);
+  assert.equal(metrics.remainingRiskScore, 37);
+  assert.equal(metrics.riskLabel, 'Moderate');
+  assert.equal(metrics.highRiskRemaining, 0);
+
+  const breakdown = computeCategoryBreakdown(sample, progress, { P: 'People Search', M: 'Marketing Data' });
+  assert.equal(breakdown[0].code, 'P');
+  assert.equal(breakdown[0].removed, 1);
+  assert.equal(breakdown[0].pending, 1);
+  assert.equal(breakdown[0].total, 2);
+  assert.equal(breakdown[0].pct, 50);
+  assert.equal(breakdown[1].code, 'M');
+  assert.equal(breakdown[1].total, 1);
 });
