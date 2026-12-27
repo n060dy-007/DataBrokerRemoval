@@ -1,5 +1,6 @@
 import { CM, R } from '../../src/data/brokers.js';
 import { buildParentNetworks } from '../../src/data/networks.js';
+import { UNIVERSAL_OPT_OUTS } from '../../src/data/universalOptOuts.js';
 import { jsonResponse } from '../_lib/hubAuth.js';
 import { auth, handleOptionsDisallowed } from '../_lib/site.js';
 
@@ -43,7 +44,7 @@ export async function handleGetBrokers(request, env, opts = {}) {
   }
   return jsonResponse(
     request,
-    { ok: true, categories: CM, brokers: R, networks: NETWORKS },
+    { ok: true, categories: CM, brokers: R, networks: NETWORKS, universalOptOuts: UNIVERSAL_OPT_OUTS },
     200,
     { 'Cache-Control': 'private, no-store', Vary: 'Cookie' },
   );

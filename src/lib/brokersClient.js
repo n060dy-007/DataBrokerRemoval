@@ -17,6 +17,7 @@ export async function fetchBrokers() {
       brokers: Array.isArray(data.brokers) ? data.brokers : [],
       categories: data.categories && typeof data.categories === 'object' ? data.categories : {},
       networks: data.networks && typeof data.networks === 'object' ? data.networks : {},
+      universalOptOuts: Array.isArray(data.universalOptOuts) ? data.universalOptOuts : [],
     };
   } catch (err) {
     return {

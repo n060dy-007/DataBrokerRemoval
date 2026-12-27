@@ -8,9 +8,17 @@ import {
 const MAX_ACTIVITY_ENTRIES = 100;
 const MAX_BROKER_ENTRIES = 1500;
 const MAX_PREFERENCE_ENTRIES = 50;
+const MAX_UNIVERSAL_ENTRIES = 50;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ALLOWED_PROGRESS_STATUSES = new Set(['notstarted', 'pending', 'done']);
-const ALLOWED_SETTINGS_KEYS = ['progress', 'notes', 'userInfo', 'activityLog', 'preferences'];
+const ALLOWED_SETTINGS_KEYS = [
+  'progress',
+  'notes',
+  'userInfo',
+  'activityLog',
+  'preferences',
+  'universalOptOuts',
+];
 const ALLOWED_USER_INFO_FIELDS = [
   'fullName',
   'email',
@@ -132,6 +140,19 @@ export function normalizeSettings(raw) {
       }
     }
     out.preferences = preferences;
+  }
+  if (raw.universalOptOuts !== undefined) {
+    if (!isPlainObject(raw.universalOptOuts)) return { ok: false, error: 'invalid_universal_opt_outs' };
+    const entries = Object.entries(raw.universalOptOuts);
+    if (entries.length > MAX_UNIVERSAL_ENTRIES) return { ok: false, error: 'invalid_universal_opt_outs' };
+    const universalOptOuts = {};
+    for (const [k, v] of entries) {
+      if (!KEY_RE.test(k) || typeof v !== 'string' || !ALLOWED_PROGRESS_STATUSES.has(v)) {
+        return { ok: false, error: 'invalid_universal_opt_outs' };
+      }
+      universalOptOuts[k] = v;
+    }
+    out.universalOptOuts = universalOptOuts;
   }
   return { ok: true, settings: out };
 }

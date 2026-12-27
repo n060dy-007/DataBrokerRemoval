@@ -25,6 +25,7 @@ import {
 import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
+import { UNIVERSAL_OPT_OUTS, UNIVERSAL_OPT_OUT_CATEGORIES } from '../src/data/universalOptOuts.js';
 
 function createMemoryStorage() {
   const store = new Map();
@@ -105,6 +106,13 @@ test('normalizeSettings accepts valid vault payload and rejects unknown keys/bad
 
   assert.equal(normalizeSettings({ preferences: { nested: { a: 1 } } }).ok, false);
   assert.equal(normalizeSettings({ preferences: { 'bad key': true } }).ok, false);
+
+  assert.equal(normalizeSettings({ universalOptOuts: { calif_drop: 'done', equifax: 'pending' } }).ok, true);
+  assert.equal(normalizeSettings({ universalOptOuts: { calif_drop: 'invalid' } }).ok, false);
+  assert.equal(normalizeSettings({ universalOptOuts: { 'bad key': 'done' } }).ok, false);
+  const tooManyUniversal = {};
+  for (let i = 0; i < 51; i += 1) tooManyUniversal[`u${i}`] = 'done';
+  assert.equal(normalizeSettings({ universalOptOuts: tooManyUniversal }).ok, false);
 });
 
 test('all Pages route modules export expected HTTP handlers and reject disallowed methods', () => {
@@ -240,6 +248,8 @@ test('GET /api/brokers fails closed, clears stale cookie, and returns full broke
   assert.equal(body.categories.P, 'People Search');
   assert.equal(body.networks['suppression.peopleconnect.us'].count, 13);
   assert.equal(body.networks['suppression.peopleconnect.us'].name, 'PeopleConnect');
+  assert.equal(Array.isArray(body.universalOptOuts), true);
+  assert.equal(body.universalOptOuts.length, UNIVERSAL_OPT_OUTS.length);
 
   const optRes = brokersRoute.onRequestOptions({
     request: new Request('https://d4t4.win/api/brokers', { method: 'OPTIONS' }),
@@ -465,4 +475,18 @@ test('generateEmailTemplate supports legal frameworks and extended profile field
 
   const fallback = generateEmailTemplate(broker, user, 'unknown_framework');
   assert.match(fallback.subject, /CCPA\/CPRA/);
+});
+
+test('universalOptOuts catalog has unique IDs, valid categories, and HTTPS URLs', () => {
+  const validCats = new Set(UNIVERSAL_OPT_OUT_CATEGORIES);
+  const ids = new Set();
+  assert.ok(UNIVERSAL_OPT_OUTS.length >= 15);
+  for (const item of UNIVERSAL_OPT_OUTS) {
+    assert.match(item.id, /^[A-Za-z0-9_-]{1,64}$/);
+    assert.equal(ids.has(item.id), false, `duplicate universal id: ${item.id}`);
+    ids.add(item.id);
+    assert.equal(validCats.has(item.category), true, `invalid category: ${item.category}`);
+    assert.equal(new URL(item.url).protocol, 'https:');
+    assert.ok(item.name && item.summary && item.duration && item.impact);
+  }
 });

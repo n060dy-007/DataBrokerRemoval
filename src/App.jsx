@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import {
   Search, Shield, Mail, X, Copy, Check, Globe,
   AlertCircle, LayoutGrid, BarChart3, LogIn,
-  History, User, Play, Sparkles, ExternalLink, Trash2, MapPin, Phone, Download
+  History, User, Play, Sparkles, ExternalLink, Trash2, MapPin, Phone, Download, ShieldCheck, RefreshCw
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import BrokerCard from './components/BrokerCard';
@@ -24,6 +24,7 @@ import { saveState, loadState, clearState, clearLegacyState, clearAllStates } fr
 const VIEW_META = {
   dashboard: 'Overview',
   brokers: 'Data Brokers',
+  universal: 'Universal Opt-Outs',
   profile: 'Your Profile',
   activity: 'Activity Log',
 };
@@ -31,9 +32,20 @@ const VIEW_META = {
 const NAV_ITEMS = [
   { id: 'dashboard', icon: BarChart3, label: 'Overview' },
   { id: 'brokers', icon: LayoutGrid, label: 'Brokers' },
+  { id: 'universal', icon: ShieldCheck, label: 'Universal' },
   { id: 'profile', icon: User, label: 'Profile' },
   { id: 'activity', icon: History, label: 'Activity' },
 ];
+
+const safeExternalHttpsUrl = (raw) => {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+};
 
 const createLogId = (offset = 0) =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -88,6 +100,9 @@ const App = () => {
   const [brokers, setBrokers] = useState([]);
   const [categories, setCategories] = useState({});
   const [networks, setNetworks] = useState({});
+  const [universalItems, setUniversalItems] = useState([]);
+  const [universalProgress, setUniversalProgress] = useState({});
+  const [universalCategory, setUniversalCategory] = useState('ALL');
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState(null);
 
@@ -145,6 +160,9 @@ const App = () => {
       setBrokers([]);
       setCategories({});
       setNetworks({});
+      setUniversalItems([]);
+      setUniversalProgress({});
+      setUniversalCategory('ALL');
       setDataLoading(true);
       setDataError(null);
       setIsLoaded(false);
@@ -179,6 +197,7 @@ const App = () => {
       setBrokers(res.brokers);
       setCategories(res.categories);
       setNetworks(res.networks || {});
+      setUniversalItems(res.universalOptOuts || []);
       setDataLoading(false);
     });
 
@@ -191,6 +210,11 @@ const App = () => {
         : EMPTY_USER_DATA
     );
     setActivityLog(Array.isArray(saved?.activityLog) ? saved.activityLog.slice(0, 100) : []);
+    setUniversalProgress(
+      saved?.universalOptOuts && typeof saved.universalOptOuts === 'object'
+        ? saved.universalOptOuts
+        : {}
+    );
     setIsLoaded(true);
 
     return () => { mounted = false; };
@@ -213,7 +237,8 @@ const App = () => {
     notes,
     userInfo: userData,
     activityLog: activityLog.slice(0, 100),
-  }), [progress, notes, userData, activityLog]);
+    universalOptOuts: universalProgress,
+  }), [progress, notes, userData, activityLog, universalProgress]);
 
   const applySyncedVault = useCallback((settings) => {
     if (!settings || typeof settings !== 'object') return;
@@ -229,13 +254,22 @@ const App = () => {
     if (Array.isArray(settings.activityLog)) {
       setActivityLog(settings.activityLog.slice(0, 100));
     }
+    if (settings.universalOptOuts && typeof settings.universalOptOuts === 'object') {
+      setUniversalProgress(settings.universalOptOuts);
+    }
   }, []);
 
   useEffect(() => {
     if (isAuthenticated && isLoaded && authScopeId) {
-      saveState({ progress, notes, userInfo: userData, activityLog }, authScopeId);
+      saveState({
+        progress,
+        notes,
+        userInfo: userData,
+        activityLog,
+        universalOptOuts: universalProgress,
+      }, authScopeId);
     }
-  }, [progress, notes, userData, activityLog, isLoaded, isAuthenticated, authScopeId]);
+  }, [progress, notes, userData, activityLog, universalProgress, isLoaded, isAuthenticated, authScopeId]);
 
   const stats = useMemo(() => {
     const total = brokers.length;
@@ -285,6 +319,26 @@ const App = () => {
     setPriorityOnly(false);
     setSortBy('priority');
   };
+
+  const handleUniversalStatus = useCallback((item, nextStatus) => {
+    setUniversalProgress((prev) => ({ ...prev, [item.id]: nextStatus }));
+    const label = nextStatus === 'done' ? 'Completed' : nextStatus === 'pending' ? 'In Progress' : 'Not Started';
+    addLog(item.name, 'Universal Opt-Out', `Marked as ${label}`);
+  }, [addLog]);
+
+  const universalCategories = useMemo(() => (
+    ['ALL', ...new Set(universalItems.map((item) => item.category))]
+  ), [universalItems]);
+
+  const filteredUniversalItems = useMemo(() => (
+    universalCategory === 'ALL'
+      ? universalItems
+      : universalItems.filter((item) => item.category === universalCategory)
+  ), [universalItems, universalCategory]);
+
+  const universalDoneCount = useMemo(() => (
+    universalItems.filter((item) => universalProgress[item.id] === 'done').length
+  ), [universalItems, universalProgress]);
 
   const handleStatusChange = useCallback((id, status) => {
     setProgress((prev) => ({ ...prev, [id]: status }));
@@ -1168,6 +1222,143 @@ const App = () => {
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {currentView === 'universal' && (
+            <div className="space-y-6">
+              <div className="glass p-6 rounded-2xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-white">Universal Opt-Outs &amp; Credit Freezes</h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      High-leverage portals covering credit bureaus, secondary screening agencies, federal registries, and search/ad controls.
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-2xl font-bold text-emerald-400">
+                      {universalDoneCount}/{universalItems.length}
+                    </div>
+                    <div className="text-[11px] text-slate-400">Completed</div>
+                  </div>
+                </div>
+                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-300"
+                    style={{
+                      width: `${universalItems.length > 0 ? Math.round((universalDoneCount / universalItems.length) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {universalCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setUniversalCategory(cat)}
+                      aria-pressed={universalCategory === cat}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
+                        universalCategory === cat
+                          ? 'bg-blue-600 border-blue-500/60 text-white'
+                          : 'bg-black/40 border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {cat === 'ALL' ? 'All Categories' : cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {filteredUniversalItems.map((item) => {
+                  const st = universalProgress[item.id] || 'notstarted';
+                  const portalUrl = safeExternalHttpsUrl(item.url);
+                  const badgeCls = st === 'done'
+                    ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30'
+                    : st === 'pending'
+                      ? 'text-amber-300 bg-amber-500/15 border-amber-500/30'
+                      : 'text-slate-400 bg-slate-500/10 border-white/10';
+                  const statusLabel = st === 'done' ? 'Completed' : st === 'pending' ? 'In Progress' : 'Not Started';
+                  return (
+                    <div
+                      key={item.id}
+                      className={`glass rounded-xl p-5 flex flex-col gap-3 border transition-colors ${
+                        st === 'done' ? 'border-emerald-500/30' : 'border-white/10'
+                      } hover:border-blue-500/40`}
+                    >
+                      <div className="flex justify-between items-start gap-3">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-white">{item.name}</h3>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/25 text-blue-300 uppercase">
+                              {item.category}
+                            </span>
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-slate-300 uppercase">
+                              {item.impact} Impact
+                            </span>
+                            <span className="text-[10px] text-slate-400">{item.duration}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed flex-1">{item.summary}</p>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${badgeCls}`}>
+                          {statusLabel}
+                        </span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleUniversalStatus(item, 'notstarted')}
+                            aria-label={`Mark ${item.name} as not started`}
+                            className={`w-7 h-7 rounded-lg flex-center border transition-colors ${
+                              st === 'notstarted'
+                                ? 'bg-slate-800 border-white/25 text-white'
+                                : 'bg-transparent border-white/10 text-slate-400 hover:border-white/25 hover:text-white'
+                            }`}
+                          >
+                            <X size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUniversalStatus(item, 'pending')}
+                            aria-label={`Mark ${item.name} as in progress`}
+                            className={`w-7 h-7 rounded-lg flex-center border transition-colors ${
+                              st === 'pending'
+                                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                : 'bg-transparent border-white/10 text-slate-400 hover:border-amber-500/30 hover:text-amber-300'
+                            }`}
+                          >
+                            <RefreshCw size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUniversalStatus(item, 'done')}
+                            aria-label={`Mark ${item.name} as completed`}
+                            className={`w-7 h-7 rounded-lg flex-center border transition-colors ${
+                              st === 'done'
+                                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                                : 'bg-transparent border-white/10 text-slate-400 hover:border-emerald-500/30 hover:text-emerald-300'
+                            }`}
+                          >
+                            <Check size={13} />
+                          </button>
+                        </div>
+                      </div>
+                      {portalUrl && (
+                        <a
+                          href={portalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex-center gap-2 transition-colors"
+                        >
+                          <ExternalLink size={14} />
+                          Open Official Portal
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 

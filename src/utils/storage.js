@@ -30,6 +30,7 @@ export const saveState = (state, userId) => {
         previousAddresses: '',
       },
       activityLog: (state.activityLog || []).slice(0, 100),
+      universalOptOuts: state.universalOptOuts || {},
     };
     localStorage.setItem(key, JSON.stringify(dataToSave));
   } catch (error) {
