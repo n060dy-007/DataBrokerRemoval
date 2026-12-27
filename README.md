@@ -1,11 +1,11 @@
 # d4t4.win — Data Broker Removal
 
-Track opt-out progress and generate CCPA/GDPR deletion request emails across **679 data brokers** (`src/data/brokers.js`).
+Track opt-out progress and generate CCPA/GDPR deletion request emails across **739 data brokers** (`src/data/brokers.js`).
 
 Access requires signing in via **Profile Hub** (`auth.aisecurity.win`) or Cloudflare Zero Trust. Once authenticated, progress, notes, profile details, and activity logs stay in user-scoped `localStorage` (`antigravity_dbr_state:<userId>`) and are cleared on sign-out, with encrypted, versioned cloud backups available through Profile Hub.
 
 ## Features
-- Search and filter 679 data brokers by category, opt-out difficulty, and priority (`Crucial`)
+- Search and filter 739 data brokers by category, opt-out difficulty, and priority (`Crucial`)
 - Track per-broker removal status (`Not Started`, `In Progress`, `Removed`) and private notes
 - Generate single or batch (up to 5) CCPA/GDPR deletion email drafts with clipboard copy and `mailto:` launch
 - Profile Hub SSO (OIDC with PAR + PKCE S256) and Cloudflare Zero Trust sign-in

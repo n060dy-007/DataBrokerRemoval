@@ -74,7 +74,7 @@ test('normalizeSettings accepts valid vault payload and rejects unknown keys/bad
   assert.equal(normalizeSettings({ progress: { b1: 'archived' } }).ok, false);
   assert.equal(normalizeSettings({ progress: { 'bad key!': 'done' } }).ok, false);
   const tooManyProgress = {};
-  for (let i = 0; i < 751; i += 1) tooManyProgress[`b${i}`] = 'done';
+  for (let i = 0; i < 1501; i += 1) tooManyProgress[`b${i}`] = 'done';
   assert.equal(normalizeSettings({ progress: tooManyProgress }).ok, false);
 
   assert.equal(normalizeSettings({ notes: { b1: 42 } }).ok, false);
@@ -160,7 +160,7 @@ test('login fails closed when SESSION_ENC_KEY is missing', async () => {
   assert.equal(res.headers.get('location'), '/?auth_error=unconfigured');
 });
 
-test('GET /api/brokers fails closed, clears stale cookie, and returns 679 brokers when authenticated', async () => {
+test('GET /api/brokers fails closed, clears stale cookie, and returns full broker catalog when authenticated', async () => {
   const env = {
     AUTH_HUB_ISSUER: 'https://auth.aisecurity.win',
     AUTH_HUB_SITE_SLUG: 'd4t4',
@@ -222,7 +222,7 @@ test('GET /api/brokers fails closed, clears stale cookie, and returns 679 broker
   assert.equal(ztRes.headers.get('Vary'), 'Cookie');
   const body = await ztRes.json();
   assert.equal(body.ok, true);
-  assert.equal(body.brokers.length, 679);
+  assert.equal(body.brokers.length, R.length);
   assert.equal(body.categories.P, 'People Search');
 
   const optRes = brokersRoute.onRequestOptions({
@@ -307,7 +307,7 @@ test('broker dataset satisfies schema and uniqueness invariants', () => {
   const ids = new Set();
   const names = new Set();
 
-  assert.ok(Array.isArray(R) && R.length >= 679);
+  assert.ok(Array.isArray(R) && R.length >= 725);
   for (const row of R) {
     assert.equal(Array.isArray(row) && row.length === 11, true);
     const [id, name, cat, risk, url, method, diff, time, email, types, prio] = row;

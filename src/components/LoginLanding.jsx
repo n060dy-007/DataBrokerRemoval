@@ -35,7 +35,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
         <div className="space-y-2">
           <h1 className="text-2xl font-bold tracking-tight text-white">Sign in to continue</h1>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Access to the 679-broker opt-out tracker, CCPA/GDPR email draft generator, and
+            Access to the 739-broker opt-out tracker, CCPA/GDPR email draft generator, and
             encrypted vault sync requires authentication.
           </p>
         </div>

@@ -6,7 +6,7 @@ import {
 } from './hubAuth.js';
 
 const MAX_ACTIVITY_ENTRIES = 100;
-const MAX_BROKER_ENTRIES = 750;
+const MAX_BROKER_ENTRIES = 1500;
 const MAX_PREFERENCE_ENTRIES = 50;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ALLOWED_PROGRESS_STATUSES = new Set(['notstarted', 'pending', 'done']);
