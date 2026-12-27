@@ -15,7 +15,7 @@ class ErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
-    console.error('Antigravity render error:', error, errorInfo);
+    console.error('d4t4.win render error:', error, errorInfo);
   }
 
   render() {
@@ -33,8 +33,8 @@ class ErrorBoundary extends React.Component {
           textAlign: 'center'
         }}>
           <div>
-            <h2 style={{ fontSize: 20, marginBottom: 12 }}>Something went wrong loading the Data Broker Agent</h2>
-            <p style={{ opacity: 0.8, marginBottom: 16 }}>Check the browser Console (F12) for details.</p>
+            <h2 style={{ fontSize: 20, marginBottom: 12 }}>Something went wrong loading d4t4.win</h2>
+            <p style={{ opacity: 0.8, marginBottom: 16 }}>Reload the page to try again.</p>
             <button
               onClick={() => window.location.reload()}
               style={{

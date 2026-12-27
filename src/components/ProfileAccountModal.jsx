@@ -227,7 +227,7 @@ export default function ProfileAccountModal({
               <Shield className="text-blue-400" size={18} />
             </div>
             <div className="min-w-0">
-              <h2 id="d4t4-profile-modal-title" className="text-base font-black uppercase italic tracking-tight text-white truncate">
+              <h2 id="d4t4-profile-modal-title" className="text-base font-bold tracking-tight text-white truncate">
                 Profile Hub · d4t4.win
               </h2>
               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">

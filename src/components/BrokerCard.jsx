@@ -1,87 +1,106 @@
 import React, { useState } from 'react';
 import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
 
-const BrokerCard = ({ 
-  broker, 
-  status = 'notstarted', 
-  note = '', 
-  onSimulate, 
-  onStatusChange, 
-  onNoteChange 
+const BrokerCard = ({
+  broker,
+  status = 'notstarted',
+  note = '',
+  onSimulate,
+  onStatusChange,
+  onNoteChange
 }) => {
-  const [id, name, cat, diff, url, method, data, time, email, types, priority] = broker;
+  const [id, name, , , url, method, diff, time, email, types, priority] = broker;
   const [isExpanded, setIsExpanded] = useState(false);
 
   const difficultyStyles = {
-    'l': 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-    'm': 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    'h': 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-  }[diff] || 'bg-slate-500/10 text-slate-400 border-slate-500/20';
+    e: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20',
+    m: 'bg-amber-500/10 text-amber-300 border-amber-500/20',
+    h: 'bg-rose-500/10 text-rose-300 border-rose-500/20'
+  }[diff] || 'bg-slate-500/10 text-slate-300 border-slate-500/20';
 
   const statusColors = {
-    'done': 'text-emerald-400 bg-emerald-500/20 border-emerald-500/30',
-    'pending': 'text-amber-400 bg-amber-500/20 border-amber-500/30',
-    'notstarted': 'text-slate-500 bg-slate-500/10 border-white/5'
+    done: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30',
+    pending: 'text-amber-300 bg-amber-500/15 border-amber-500/30',
+    notstarted: 'text-slate-400 bg-slate-500/10 border-white/10'
   };
 
   const statusLabels = {
-    'done': 'Removed',
-    'pending': 'In Progress',
-    'notstarted': 'Not Started'
+    done: 'Removed',
+    pending: 'In Progress',
+    notstarted: 'Not Started'
   };
 
   return (
-    <motion.div 
-      layout
-      className={`glass glass-card rounded-xl flex flex-col border transition-all duration-300 ${status === 'done' ? 'border-emerald-500/20' : 'border-white/5'} hover:border-blue-500/30 overflow-hidden`}
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.95 }}
+    <div
+      className={`glass glass-card rounded-xl flex flex-col border transition-colors duration-200 ${
+        status === 'done' ? 'border-emerald-500/25' : 'border-white/10'
+      } hover:border-blue-500/40 overflow-hidden`}
     >
-      {/* Header Info */}
       <div className="p-5 flex flex-col gap-3">
         <div className="flex justify-between items-start gap-4">
           <div className="flex-1 min-w-0">
-            <h3 className="text-lg font-bold text-white truncate mb-1">{name}</h3>
-            <div className="flex flex-wrap gap-2">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{time}</span>
+            <h3 className="text-base font-bold text-white truncate mb-1">{name}</h3>
+            <div className="flex flex-wrap gap-2 items-center">
+              <span className="text-[11px] font-medium text-slate-400">{time}</span>
               {priority === 'c' && (
-                <span className="text-[9px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30 px-1.5 py-0.5 rounded leading-none uppercase">Crucial</span>
+                <span className="text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.5 rounded leading-none uppercase">
+                  Crucial
+                </span>
               )}
             </div>
           </div>
-          <div className={`px-2 py-1 rounded text-[10px] font-bold border uppercase tracking-wider ${difficultyStyles}`}>
+          <div className={`px-2 py-1 rounded text-[10px] font-semibold border uppercase tracking-wider shrink-0 ${difficultyStyles}`}>
             {diff === 'h' ? 'Hard' : diff === 'm' ? 'Medium' : 'Easy'}
           </div>
         </div>
 
-        {/* Status Indicators */}
         <div className="flex items-center justify-between gap-2 mt-1">
-          <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-bold transition-colors ${statusColors[status]}`}>
-            <div className={`w-1.5 h-1.5 rounded-full ${status === 'done' ? 'bg-emerald-400' : status === 'pending' ? 'bg-amber-400' : 'bg-slate-600'}`} />
+          <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${statusColors[status]}`}>
+            <div
+              className={`w-1.5 h-1.5 rounded-full ${
+                status === 'done' ? 'bg-emerald-400' : status === 'pending' ? 'bg-amber-400' : 'bg-slate-400'
+              }`}
+            />
             {statusLabels[status]}
           </div>
-          
+
           <div className="flex gap-1">
-            <button 
+            <button
+              type="button"
               onClick={() => onStatusChange(id, 'notstarted')}
-              className={`w-7 h-7 rounded-lg flex-center border transition-all ${status === 'notstarted' ? 'bg-slate-800 border-white/20 text-white' : 'bg-transparent border-white/5 text-slate-600 hover:border-white/20'}`}
-              title="Reset"
+              className={`w-7 h-7 rounded-lg flex-center border transition-colors ${
+                status === 'notstarted'
+                  ? 'bg-slate-800 border-white/25 text-white'
+                  : 'bg-transparent border-white/10 text-slate-400 hover:border-white/25 hover:text-white'
+              }`}
+              title="Mark as not started"
+              aria-label={`Mark ${name} as not started`}
             >
               <X size={14} />
             </button>
-            <button 
+            <button
+              type="button"
               onClick={() => onStatusChange(id, 'pending')}
-              className={`w-7 h-7 rounded-lg flex-center border transition-all ${status === 'pending' ? 'bg-amber-500/20 border-amber-500/40 text-amber-400' : 'bg-transparent border-white/5 text-slate-600 hover:border-amber-500/20 font-bold'}`}
-              title="In Progress"
+              className={`w-7 h-7 rounded-lg flex-center border transition-colors ${
+                status === 'pending'
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-transparent border-white/10 text-slate-400 hover:border-amber-500/30 hover:text-amber-300'
+              }`}
+              title="Mark as in progress"
+              aria-label={`Mark ${name} as in progress`}
             >
               <RefreshCw size={12} />
             </button>
-            <button 
+            <button
+              type="button"
               onClick={() => onStatusChange(id, 'done')}
-              className={`w-7 h-7 rounded-lg flex-center border transition-all ${status === 'done' ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400' : 'bg-transparent border-white/5 text-slate-600 hover:border-emerald-500/20 font-bold'}`}
-              title="Done"
+              className={`w-7 h-7 rounded-lg flex-center border transition-colors ${
+                status === 'done'
+                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                  : 'bg-transparent border-white/10 text-slate-400 hover:border-emerald-500/30 hover:text-emerald-300'
+              }`}
+              title="Mark as removed"
+              aria-label={`Mark ${name} as removed`}
             >
               <Check size={14} />
             </button>
@@ -89,77 +108,70 @@ const BrokerCard = ({
         </div>
       </div>
 
-      {/* Expandable Details */}
       <div className="px-5 pb-4">
-        <button 
+        <button
+          type="button"
           onClick={() => setIsExpanded(!isExpanded)}
-          className="w-full flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-widest hover:text-slate-300 transition-colors py-2 border-t border-white/5"
+          aria-expanded={isExpanded}
+          aria-label={`${isExpanded ? 'Hide' : 'Show'} data collected by ${name}`}
+          className="w-full flex items-center justify-between text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition-colors py-2 border-t border-white/10"
         >
-          <span>Broker Data Details</span>
-          {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          <span>Data Collected</span>
+          {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
-        
-        <AnimatePresence>
-          {isExpanded && (
-            <motion.div 
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="overflow-hidden"
-            >
-              <div className="py-3 flex flex-wrap gap-1.5">
-                {types.split(',').map((type, idx) => (
-                  <span key={idx} className="bg-white/5 text-slate-400 px-2 py-0.5 rounded text-[10px] border border-white/5">
-                    {type.trim()}
-                  </span>
-                ))}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+
+        {isExpanded && (
+          <div className="py-2.5 flex flex-wrap gap-1.5">
+            {types.split(',').map((type, idx) => (
+              <span key={idx} className="bg-white/5 text-slate-300 px-2 py-0.5 rounded text-[11px] border border-white/10">
+                {type.trim()}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Note Input */}
       <div className="px-5 pb-4">
         <div className="relative group">
-          <StickyNote size={12} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600 group-focus-within:text-blue-400 transition-colors" />
-          <input 
+          <StickyNote size={12} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-400 transition-colors" />
+          <input
             type="text"
             placeholder="Add a private note..."
-            className="w-full bg-black/40 border border-white/5 rounded-lg py-2 pl-8 pr-3 text-[11px] text-slate-300 focus:border-blue-500/50 outline-none transition-all placeholder:text-slate-700"
+            aria-label={`Note for ${name}`}
+            className="w-full bg-black/40 border border-white/10 rounded-lg py-2 pl-8 pr-3 text-xs text-slate-200 focus:border-blue-500/60 outline-none transition-colors placeholder:text-slate-500"
             value={note}
             onChange={(e) => onNoteChange(id, e.target.value)}
           />
         </div>
       </div>
 
-      {/* Actions */}
       <div className="p-5 pt-0 mt-auto flex gap-2">
-        <a 
-          href={url} 
-          target="_blank" 
+        <a
+          href={url}
+          target="_blank"
           rel="noopener noreferrer"
-          className="flex-1 glass bg-white/5 hover:bg-white/10 text-white py-2.5 rounded-lg flex-center gap-2 transition-all text-xs font-bold border border-white/10 shadow-sm"
+          className="flex-1 bg-white/5 hover:bg-white/10 text-white py-2.5 rounded-lg flex-center gap-2 transition-colors text-xs font-semibold border border-white/10"
         >
           <ExternalLink size={14} />
-          Opt-Out URL
+          Opt-Out Page
         </a>
-        
+
         {method === 'e' || email ? (
-          <button 
+          <button
+            type="button"
             onClick={() => onSimulate(broker)}
-            className="flex-1 bg-blue-600 hover:bg-blue-500 text-white py-2.5 rounded-lg flex-center gap-2 transition-all text-xs font-bold shadow-lg shadow-blue-600/20 border border-blue-400/20"
+            className="flex-1 bg-blue-600 hover:bg-blue-500 text-white py-2.5 rounded-lg flex-center gap-2 transition-colors text-xs font-semibold"
           >
             <Mail size={14} />
             Draft Email
           </button>
         ) : (
-          <div className="flex-1 bg-slate-900/40 text-slate-600 py-2.5 rounded-lg flex-center gap-2 text-[10px] font-bold border border-white/5 uppercase tracking-tighter opacity-60">
-            Form Required
+          <div className="flex-1 bg-slate-900/50 text-slate-400 py-2.5 rounded-lg flex-center gap-2 text-[11px] font-medium border border-white/10">
+            Web Form Only
           </div>
         )}
       </div>
-    </motion.div>
+    </div>
   );
 };
 
