@@ -11,6 +11,7 @@ import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
 import {
+  LEGAL_TEMPLATES,
   generateEmailTemplate,
   createGmailDraft,
   copyBatchDrafts,
@@ -46,6 +47,8 @@ const EMPTY_USER_DATA = {
   address: '',
   city: '',
   state: '',
+  aliases: '',
+  previousAddresses: '',
 };
 
 const App = () => {
@@ -62,6 +65,7 @@ const App = () => {
   const [visibleCount, setVisibleCount] = useState(48);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [batchSize, setBatchSize] = useState(5);
+  const [templateFramework, setTemplateFramework] = useState('ccpa');
   const [showSimulator, setShowSimulator] = useState(false);
   const [selectedBroker, setSelectedBroker] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -345,7 +349,7 @@ const App = () => {
     }
 
     setIsDrafting(broker[0]);
-    const template = generateEmailTemplate(broker, userData);
+    const template = generateEmailTemplate(broker, userData, templateFramework);
     const result = await createGmailDraft(template.to, template.subject, template.body);
 
     if (result.ok) {
@@ -376,7 +380,7 @@ const App = () => {
 
     const templates = targetBrokers.map((b) => ({
       brokerName: b[1],
-      ...generateEmailTemplate(b, userData),
+      ...generateEmailTemplate(b, userData, templateFramework),
     }));
 
     const result = await copyBatchDrafts(templates);
@@ -451,7 +455,7 @@ const App = () => {
     }
     const templates = targetBrokers.map((b) => ({
       brokerName: b[1],
-      ...generateEmailTemplate(b, userData),
+      ...generateEmailTemplate(b, userData, templateFramework),
     }));
     const result = await copyBatchDrafts(templates);
     if (!result.ok) {
@@ -520,7 +524,10 @@ const App = () => {
     }
   };
 
-  const currentTemplate = selectedBroker ? generateEmailTemplate(selectedBroker, userData) : null;
+  const currentTemplate = selectedBroker
+    ? generateEmailTemplate(selectedBroker, userData, templateFramework)
+    : null;
+  const activeTemplateMeta = LEGAL_TEMPLATES.find((t) => t.id === templateFramework) || LEGAL_TEMPLATES[0];
 
   if (authLoading) {
     return (
@@ -1182,7 +1189,9 @@ const App = () => {
                     { id: 'phone', label: 'Phone', placeholder: '(555) 123-4567' },
                     { id: 'address', label: 'Street Address', placeholder: '123 Main St' },
                     { id: 'city', label: 'City', placeholder: 'Austin' },
-                    { id: 'state', label: 'State / Region', placeholder: 'TX' }
+                    { id: 'state', label: 'State / Region', placeholder: 'TX' },
+                    { id: 'aliases', label: 'Aliases / Former Names (Optional)', placeholder: 'Maiden name, nicknames', maxLength: 200 },
+                    { id: 'previousAddresses', label: 'Previous Addresses (Optional)', placeholder: '456 Oak Ave, Denver, CO 80202', maxLength: 400 }
                   ].map((field) => (
                     <div key={field.id} className="space-y-1.5">
                       <label htmlFor={`profile-${field.id}`} className="text-xs font-medium text-slate-300 block">
@@ -1190,15 +1199,16 @@ const App = () => {
                       </label>
                       <div className="relative group/input">
                         <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within/input:text-blue-400 transition-colors">
-                          {field.id === 'fullName' && <User size={16} />}
+                          {(field.id === 'fullName' || field.id === 'aliases') && <User size={16} />}
                           {field.id === 'email' && <Mail size={16} />}
                           {field.id === 'phone' && <Phone size={16} />}
-                          {(field.id === 'address' || field.id === 'city' || field.id === 'state') && <MapPin size={16} />}
+                          {(field.id === 'address' || field.id === 'city' || field.id === 'state' || field.id === 'previousAddresses') && <MapPin size={16} />}
                         </div>
                         <input
                           id={`profile-${field.id}`}
                           type={field.type || 'text'}
                           placeholder={field.placeholder}
+                          maxLength={field.maxLength || 200}
                           className="w-full bg-black/40 border border-white/10 rounded-xl py-3 pl-11 pr-4 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/60 transition-colors"
                           value={userData[field.id]}
                           onChange={(e) => setUserData({ ...userData, [field.id]: e.target.value })}
@@ -1344,10 +1354,12 @@ const App = () => {
                   <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-4">Your Details</h3>
                   <div className="space-y-3.5">
                     {[
-                      { id: 'fullName', label: 'Full Name' },
-                      { id: 'email', label: 'Email' },
-                      { id: 'phone', label: 'Phone' },
-                      { id: 'address', label: 'Street Address' },
+                      { id: 'fullName', label: 'Full Name', maxLength: 200 },
+                      { id: 'email', label: 'Email', maxLength: 200 },
+                      { id: 'phone', label: 'Phone', maxLength: 200 },
+                      { id: 'address', label: 'Street Address', maxLength: 200 },
+                      { id: 'aliases', label: 'Aliases / Former Names', maxLength: 200 },
+                      { id: 'previousAddresses', label: 'Previous Addresses', maxLength: 400 },
                     ].map((field) => (
                       <div key={field.id}>
                         <label htmlFor={`draft-${field.id}`} className="text-xs font-medium text-slate-400 mb-1 block">
@@ -1356,6 +1368,7 @@ const App = () => {
                         <input
                           id={`draft-${field.id}`}
                           type={field.id === 'email' ? 'email' : 'text'}
+                          maxLength={field.maxLength}
                           className="w-full bg-white/5 border border-white/10 rounded-xl p-2.5 text-xs text-white focus:border-blue-500/60 outline-none placeholder:text-slate-500"
                           value={userData[field.id]}
                           onChange={(e) => setUserData({ ...userData, [field.id]: e.target.value })}
@@ -1374,8 +1387,31 @@ const App = () => {
               </div>
 
               <div className="flex-1 flex flex-col overflow-hidden">
-                <div className="flex-1 p-6 overflow-y-auto">
-                  <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-4">Email Preview</h3>
+                <div className="flex-1 p-6 overflow-y-auto space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">Legal Template</h3>
+                    <span className="text-[11px] font-medium text-blue-300 bg-blue-500/10 border border-blue-500/20 px-2.5 py-0.5 rounded-full">
+                      Response window: {activeTemplateMeta.deadline}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2" role="tablist" aria-label="Legal framework template">
+                    {LEGAL_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={templateFramework === tpl.id}
+                        onClick={() => setTemplateFramework(tpl.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                          templateFramework === tpl.id
+                            ? 'bg-blue-600 border-blue-500/60 text-white'
+                            : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
 
                   <div className="bg-black/60 rounded-2xl p-5 border border-white/10 font-mono text-xs relative space-y-4">
                     <div className="p-3.5 bg-white/[0.03] rounded-xl border border-white/10 pr-14">

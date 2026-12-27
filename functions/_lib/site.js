@@ -11,7 +11,26 @@ const MAX_PREFERENCE_ENTRIES = 50;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ALLOWED_PROGRESS_STATUSES = new Set(['notstarted', 'pending', 'done']);
 const ALLOWED_SETTINGS_KEYS = ['progress', 'notes', 'userInfo', 'activityLog', 'preferences'];
-const ALLOWED_USER_INFO_FIELDS = ['fullName', 'email', 'phone', 'address', 'city', 'state'];
+const ALLOWED_USER_INFO_FIELDS = [
+  'fullName',
+  'email',
+  'phone',
+  'address',
+  'city',
+  'state',
+  'aliases',
+  'previousAddresses',
+];
+const USER_INFO_LIMITS = {
+  fullName: 200,
+  email: 200,
+  phone: 200,
+  address: 200,
+  city: 200,
+  state: 200,
+  aliases: 200,
+  previousAddresses: 400,
+};
 const ALLOWED_ACTIVITY_FIELDS = ['id', 'timestamp', 'broker', 'action', 'details'];
 const ACTIVITY_STRING_LIMITS = {
   id: 64,
@@ -63,7 +82,7 @@ export function normalizeSettings(raw) {
     for (const field of ALLOWED_USER_INFO_FIELDS) {
       if (raw.userInfo[field] !== undefined) {
         if (typeof raw.userInfo[field] !== 'string') return { ok: false, error: 'invalid_user_info' };
-        info[field] = raw.userInfo[field].slice(0, 200);
+        info[field] = raw.userInfo[field].slice(0, USER_INFO_LIMITS[field] || 200);
       }
     }
     out.userInfo = info;

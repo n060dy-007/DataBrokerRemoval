@@ -19,7 +19,16 @@ export const saveState = (state, userId) => {
     const dataToSave = {
       progress: state.progress || {},
       notes: state.notes || {},
-      userInfo: state.userInfo || { fullName: '', email: '', phone: '', address: '', city: '', state: '' },
+      userInfo: state.userInfo || {
+        fullName: '',
+        email: '',
+        phone: '',
+        address: '',
+        city: '',
+        state: '',
+        aliases: '',
+        previousAddresses: '',
+      },
       activityLog: (state.activityLog || []).slice(0, 100),
     };
     localStorage.setItem(key, JSON.stringify(dataToSave));

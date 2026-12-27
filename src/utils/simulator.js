@@ -1,36 +1,88 @@
 /**
- * Generates an email draft for data deletion requests under CCPA, GDPR, and state privacy laws.
+ * Supported statutory templates for deletion and escalation emails.
+ */
+export const LEGAL_TEMPLATES = [
+  { id: 'ccpa', label: 'CCPA / CPRA', deadline: '45 days', authority: 'California Privacy Protection Agency (CPPA)' },
+  { id: 'gdpr', label: 'GDPR Art. 17', deadline: '30 days', authority: 'relevant Data Protection Authority (DPA)' },
+  { id: 'us_multistate', label: 'US Multi-State', deadline: '45 days', authority: 'applicable State Attorney General' },
+  { id: 'escalation', label: 'Escalation', deadline: '10 business days', authority: 'CPPA, State Attorney General, or DPA' },
+];
+
+const FRAMEWORK_IDS = new Set(LEGAL_TEMPLATES.map((t) => t.id));
+
+/**
+ * Generates an email draft for data deletion requests under selectable privacy laws.
  * Runs locally in the browser; emails are only sent through the user's own email client.
  */
-export const generateEmailTemplate = (broker, userData) => {
+export const generateEmailTemplate = (broker, userData, framework = 'ccpa') => {
   const [, name, , , url, , , , email] = broker;
-  const { fullName, email: userEmail, phone, address, city, state } = userData;
+  const {
+    fullName,
+    email: userEmail,
+    phone,
+    address,
+    city,
+    state,
+    aliases,
+    previousAddresses,
+  } = userData || {};
 
-  const rawSubject = `Data Deletion Request Under CCPA/GDPR - ${fullName || '[Your Name]'}`;
+  const activeFramework = FRAMEWORK_IDS.has(framework) ? framework : 'ccpa';
+  const displayName = fullName || '[Your Full Name]';
+  const shortName = fullName || '[Your Name]';
+
+  const idLines = [
+    `- Full Name: ${displayName}`,
+    `- Primary Email: ${userEmail || '[your@email.com]'}`,
+    aliases ? `- Former Names / Aliases: ${aliases}` : '',
+    phone ? `- Phone Number: ${phone}` : '',
+    city || state ? `- Location: ${city || ''}${city && state ? ', ' : ''}${state || ''}` : '',
+    address ? `- Current Address: ${address}` : '',
+    previousAddresses ? `- Previous Addresses: ${previousAddresses}` : '',
+  ].filter(Boolean).join('\n');
+
+  let rawSubject = '';
+  let intro = '';
+  let requests = '';
+  let closing = '';
+
+  if (activeFramework === 'gdpr') {
+    rawSubject = `GDPR Article 17 Erasure Request - ${shortName}`;
+    intro = `My name is ${displayName} and I am exercising my right to erasure ("right to be forgotten") under Article 17 of the EU/UK General Data Protection Regulation (GDPR).`;
+    requests = `I request that you:\n1. Permanently erase all personal data you hold or process about me without undue delay.\n2. Notify any downstream recipients, partners, or processors to erase copies and links to this data (Article 19).\n3. Confirm in writing once erasure is complete, including the date of completion.`;
+    closing = 'Please respond within 30 calendar days as required under GDPR Article 12(3). If you decline or fail to respond, I reserve the right to lodge a complaint with the relevant Data Protection Authority (DPA).';
+  } else if (activeFramework === 'us_multistate') {
+    rawSubject = `State Privacy Deletion & Opt-Out Request - ${shortName}`;
+    intro = `My name is ${displayName} and I am submitting a formal request to delete my personal data and opt out of its sale, sharing, and targeted advertising under applicable US state privacy laws (including TX TDPSA, VA VCDPA, CO CPA, CT CTDPA, OR OCPA, MT MCDPA, NJ NJDPA, and NH NHDPA).`;
+    requests = `I request that you:\n1. Delete all personal data collected from or about me across your systems and downstream data stores.\n2. Cease selling, sharing, or licensing my personal data and opt me out of profiling or targeted advertising.\n3. Confirm in writing once my request has been fulfilled.`;
+    closing = 'Please fulfill this request within 45 days as required by applicable state law, and provide instructions for appealing if any portion is denied.';
+  } else if (activeFramework === 'escalation') {
+    rawSubject = `OVERDUE FOLLOW-UP: Statutory Data Deletion Demand - ${shortName}`;
+    intro = `My name is ${displayName}. I previously submitted a statutory request asking ${name} to delete my personal information and cease its sale or sharing. No confirmation of completion has been received within the statutory response window.`;
+    requests = `I demand that you immediately:\n1. Permanently delete all personal data held about me and suppress future re-collection.\n2. Direct all service providers, partners, and downstream buyers to delete my records.\n3. Provide written confirmation of completion within 10 business days, including the name of your privacy contact.`;
+    closing = 'If I do not receive written confirmation within 10 business days, I will escalate this matter by filing formal regulatory complaints with the CPPA, my State Attorney General, and/or the relevant Data Protection Authority (DPA).';
+  } else {
+    rawSubject = `CCPA/CPRA Data Deletion & Opt-Out Request - ${shortName}`;
+    intro = `My name is ${displayName} and I am writing to formally request the permanent deletion of my personal information and to opt out of its sale or sharing pursuant to the California Consumer Privacy Act / California Privacy Rights Act (CCPA/CPRA, Cal. Civ. Code § 1798.105 and § 1798.120).`;
+    requests = `I request that you:\n1. Delete all personal information you hold about me from your systems and archives.\n2. Direct any service providers, contractors, or third parties who received my data to also delete it.\n3. Add my identifying information to your suppression list and confirm completion in writing.`;
+    closing = 'Please respond within 45 calendar days as required under CCPA/CPRA. If you fail to fulfill this request within the statutory deadline, I may escalate to the California Privacy Protection Agency (CPPA).';
+  }
+
   const subject = rawSubject.replace(/[\r\n]+/g, ' ').trim();
 
   const body = `To whom it may concern at ${name},
 
-My name is ${fullName || '[Your Full Name]'} and I am writing to formally request the permanent deletion of any and all personal information you have collected, processed, or stored about me.
-
-This request is made pursuant to applicable privacy laws (CCPA, CPRA, VCDPA, GDPR, and similar state/regional regulations).
+${intro}
 
 My identifying information for cross-reference is:
-- Full Name: ${fullName || '[Your Full Name]'}
-- Primary Email: ${userEmail || '[your@email.com]'}
-${phone ? `- Phone Number: ${phone}` : ''}
-${city || state ? `- Location: ${city || ''}${city && state ? ', ' : ''}${state || ''}` : ''}
-${address ? `- Physical Address: ${address}` : ''}
+${idLines}
 
-I request that you:
-1. Delete all personal data you hold about me from your systems and backups.
-2. Direct any service providers, partners, or data processors who received my data to also delete it.
-3. Confirm in writing (email is acceptable) once the deletion is complete.
+${requests}
 
-Please respond within the legally required timeframe (typically 45 days or less).
+${closing}
 
 Best regards,
-${fullName || '[Your Full Name]'}
+${displayName}
 ${userEmail || ''}
 
 ---

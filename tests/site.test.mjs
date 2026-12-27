@@ -16,7 +16,12 @@ import {
   loadState,
   saveState,
 } from '../src/utils/storage.js';
-import { buildEmlContent, generateEmailTemplate, sanitizeFilename } from '../src/utils/simulator.js';
+import {
+  LEGAL_TEMPLATES,
+  buildEmlContent,
+  generateEmailTemplate,
+  sanitizeFilename,
+} from '../src/utils/simulator.js';
 import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
@@ -84,6 +89,13 @@ test('normalizeSettings accepts valid vault payload and rejects unknown keys/bad
 
   assert.equal(normalizeSettings({ userInfo: { fullName: 123 } }).ok, false);
   assert.equal(normalizeSettings({ userInfo: { ssn: '000-00-0000' } }).ok, false);
+  assert.equal(normalizeSettings({ userInfo: { aliases: 99 } }).ok, false);
+  const extInfo = normalizeSettings({
+    userInfo: { aliases: 'A'.repeat(250), previousAddresses: 'B'.repeat(450) },
+  });
+  assert.equal(extInfo.ok, true);
+  assert.equal(extInfo.settings.userInfo.aliases.length, 200);
+  assert.equal(extInfo.settings.userInfo.previousAddresses.length, 400);
 
   assert.equal(normalizeSettings({ activityLog: {} }).ok, false);
   assert.equal(normalizeSettings({ activityLog: ['not-an-object'] }).ok, false);
@@ -421,4 +433,36 @@ test('buildEmlContent and sanitizeFilename produce RFC-safe draft files', () => 
   assert.ok(eml.endsWith('\r\n\r\nLine 1\r\nLine 2\r\n'));
   assert.equal(eml.includes('\nBcc:'), false);
   assert.equal(eml.includes('\nInjected:'), false);
+});
+
+test('generateEmailTemplate supports legal frameworks and extended profile fields', () => {
+  const broker = ['test', 'Example Broker', 'P', 'h', 'https://example.com/optout', 'e', 'e', '24h', 'privacy@example.com'];
+  const user = {
+    fullName: 'Ada Lovelace',
+    email: 'ada@example.com',
+    aliases: 'Ada Byron',
+    previousAddresses: '10 Old St, London',
+  };
+  assert.equal(LEGAL_TEMPLATES.length, 4);
+
+  const ccpa = generateEmailTemplate(broker, user, 'ccpa');
+  assert.match(ccpa.subject, /CCPA\/CPRA/);
+  assert.match(ccpa.body, /45 calendar days/);
+  assert.match(ccpa.body, /Ada Byron/);
+  assert.match(ccpa.body, /10 Old St, London/);
+
+  const gdpr = generateEmailTemplate(broker, user, 'gdpr');
+  assert.match(gdpr.subject, /GDPR Article 17/);
+  assert.match(gdpr.body, /30 calendar days/);
+
+  const ms = generateEmailTemplate(broker, user, 'us_multistate');
+  assert.match(ms.subject, /State Privacy Deletion/);
+  assert.match(ms.body, /TX TDPSA/);
+
+  const esc = generateEmailTemplate(broker, user, 'escalation');
+  assert.match(esc.subject, /OVERDUE FOLLOW-UP/);
+  assert.match(esc.body, /10 business days/);
+
+  const fallback = generateEmailTemplate(broker, user, 'unknown_framework');
+  assert.match(fallback.subject, /CCPA\/CPRA/);
 });
