@@ -1266,6 +1266,7 @@ export function createHubAuth(site) {
       {
         ok: true,
         configured,
+        siteSlug: (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim(),
         via: auth.via,
         csrfToken: csrf.token,
         hubBaseUrl: issuer || 'https://auth.aisecurity.win',

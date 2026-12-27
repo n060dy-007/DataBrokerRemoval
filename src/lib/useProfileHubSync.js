@@ -4,6 +4,7 @@ import {
   AUTH_ERROR_MESSAGES,
   fetchSyncedConfig,
   getHubLoginUrl,
+  getHubRegisterUrl,
   restoreSyncedConfig,
   saveSyncedConfig,
   signOutFromHub,
@@ -73,6 +74,7 @@ export function useProfileHubSync({
   }, [open, canSyncCloud, loadConfig, onClose]);
 
   const hubBase = (hubAuth?.hubBaseUrl || 'https://auth.aisecurity.win').replace(/\/+$/, '');
+  const registerUrl = getHubRegisterUrl(hubBase, hubAuth?.siteSlug);
   const returnPath =
     typeof window !== 'undefined'
       ? `${window.location.pathname}${window.location.search}`
@@ -177,6 +179,7 @@ export function useProfileHubSync({
     restore,
     signOut,
     loginUrl,
+    registerUrl,
     hubBase,
     errorMessage,
   };

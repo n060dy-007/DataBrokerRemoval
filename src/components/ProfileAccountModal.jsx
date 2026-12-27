@@ -34,6 +34,7 @@ export default function ProfileAccountModal({
     restore,
     signOut,
     loginUrl,
+    registerUrl,
     hubBase,
     errorMessage,
   } = useProfileHubSync({
@@ -130,7 +131,7 @@ export default function ProfileAccountModal({
                   <span>Sign In with Profile Hub</span>
                 </a>
                 <a
-                  href={`${hubBase}/register`}
+                  href={registerUrl || `${hubBase}/register?site=d4t4`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 transition-colors"

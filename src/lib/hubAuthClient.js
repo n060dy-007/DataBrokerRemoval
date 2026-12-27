@@ -39,8 +39,18 @@ export function getHubLoginUrl(nextPath = '/') {
   return `/auth/login?next=${encodeURIComponent(safe)}`;
 }
 
+export function getHubRegisterUrl(hubBase = 'https://auth.aisecurity.win', siteSlug = '') {
+  const base = String(hubBase || 'https://auth.aisecurity.win').replace(/\/+$/, '');
+  const slug = String(siteSlug || '').trim().toLowerCase();
+  if (slug && /^[a-z0-9][a-z0-9-]{0,48}$/.test(slug)) {
+    return `${base}/register?site=${encodeURIComponent(slug)}`;
+  }
+  return `${base}/register`;
+}
+
 const DEFAULT_AUTH_STATE = {
   configured: false,
+  siteSlug: '',
   authenticated: false,
   via: 'none',
   csrfToken: '',
