@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import {
   Search, Shield, Mail, X, Copy, Check, Globe,
   AlertCircle, LayoutGrid, BarChart3, LogIn,
-  History, User, Play, Sparkles, ExternalLink, Trash2, MapPin, Phone
+  History, User, Play, Sparkles, ExternalLink, Trash2, MapPin, Phone, Download
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import BrokerCard from './components/BrokerCard';
@@ -10,7 +10,13 @@ import LoginLanding from './components/LoginLanding';
 import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
-import { generateEmailTemplate, createGmailDraft, copyBatchDrafts, copyToClipboard } from './utils/simulator';
+import {
+  generateEmailTemplate,
+  createGmailDraft,
+  copyBatchDrafts,
+  copyToClipboard,
+  downloadEmlDraft,
+} from './utils/simulator';
 import { filterAndSortBrokers } from './utils/brokerFilters';
 import { saveState, loadState, clearState, clearLegacyState, clearAllStates } from './utils/storage';
 
@@ -54,6 +60,8 @@ const App = () => {
   const [sortBy, setSortBy] = useState('priority');
   const [priorityOnly, setPriorityOnly] = useState(false);
   const [visibleCount, setVisibleCount] = useState(48);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [batchSize, setBatchSize] = useState(5);
   const [showSimulator, setShowSimulator] = useState(false);
   const [selectedBroker, setSelectedBroker] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -143,6 +151,7 @@ const App = () => {
       setSelectedBroker(null);
       setShowSimulator(false);
       setAuthModalOpen(false);
+      setSelectedIds(new Set());
       return undefined;
     }
 
@@ -358,7 +367,7 @@ const App = () => {
 
     const targetBrokers = brokers
       .filter((b) => (b[5] === 'e' || b[8]) && progress[b[0]] !== 'done')
-      .slice(0, 5);
+      .slice(0, batchSize);
 
     if (targetBrokers.length === 0) {
       showToast('No pending email-based brokers left.', 'info');
@@ -393,6 +402,92 @@ const App = () => {
       ...prev,
     ].slice(0, 100));
     showToast(`${result.message} Paste into your email client to send each request.`, 'success');
+  };
+
+  const toggleSelectBroker = useCallback((id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const selectVisibleBrokers = () => {
+    const visible = filteredBrokers.slice(0, visibleCount);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const b of visible) next.add(b[0]);
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const handleBulkStatus = (nextStatus) => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setProgress((prev) => {
+      const next = { ...prev };
+      for (const id of ids) next[id] = nextStatus;
+      return next;
+    });
+    const label = nextStatus === 'done' ? 'Removed' : nextStatus === 'pending' ? 'In Progress' : 'Not Started';
+    addLog(`Bulk Update (${ids.length} brokers)`, 'Status Updated', `Marked selected as ${label}`);
+    showToast(`Marked ${ids.length} selected ${ids.length === 1 ? 'broker' : 'brokers'} as ${label}.`, 'success');
+    setSelectedIds(new Set());
+  };
+
+  const handleBulkCopyDrafts = async () => {
+    if (!userData.fullName || !userData.email) {
+      showToast('Add your full name and email in Your Profile before drafting batch emails.', 'error');
+      setCurrentView('profile');
+      return;
+    }
+    const targetBrokers = brokers.filter((b) => selectedIds.has(b[0]) && (b[5] === 'e' || b[8]));
+    if (targetBrokers.length === 0) {
+      showToast('None of the selected brokers support email opt-outs.', 'info');
+      return;
+    }
+    const templates = targetBrokers.map((b) => ({
+      brokerName: b[1],
+      ...generateEmailTemplate(b, userData),
+    }));
+    const result = await copyBatchDrafts(templates);
+    if (!result.ok) {
+      showToast(result.message, 'error');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    setProgress((prev) => {
+      const next = { ...prev };
+      for (const b of targetBrokers) next[b[0]] = 'pending';
+      return next;
+    });
+    setActivityLog((prev) => [
+      ...targetBrokers.map((b, idx) => ({
+        id: createLogId(idx),
+        timestamp: nowIso,
+        broker: b[1],
+        action: 'Bulk Draft Copied',
+        details: `Prepared for ${templates[idx].to}`,
+      })),
+      ...prev,
+    ].slice(0, 100));
+    showToast(`${result.message} Paste into your email client to send each request.`, 'success');
+    setSelectedIds(new Set());
+  };
+
+  const handleDownloadEml = (broker, template) => {
+    if (!broker || !template) return;
+    const res = downloadEmlDraft(broker[1], template, userData.email);
+    if (res.ok) {
+      handleStatusChange(broker[0], 'pending');
+      addLog(broker[1], 'EML Draft Downloaded', `Saved ${res.filename}`);
+      showToast(`Downloaded ${res.filename}. Open it in your mail client to send.`, 'success');
+    } else {
+      showToast('Could not generate .eml draft file.', 'error');
+    }
   };
 
   const handleBeforeSignOut = useCallback(() => {
@@ -759,15 +854,27 @@ const App = () => {
                         <h3 className="text-sm font-bold text-white">Batch Email Drafts</h3>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed flex-1">
-                        Prepare and copy deletion email drafts for up to 5 pending email-based brokers at once.
+                        Prepare and copy deletion email drafts for up to {batchSize} pending email-based brokers at once.
                       </p>
-                      <button
-                        type="button"
-                        onClick={handleBatchDraft}
-                        className="w-full py-2.5 bg-white/5 border border-white/10 rounded-xl text-xs font-semibold hover:bg-white/10 transition-colors text-slate-200"
-                      >
-                        Copy Batch Drafts (Up to 5)
-                      </button>
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Batch draft count"
+                          value={batchSize}
+                          onChange={(e) => setBatchSize(Number(e.target.value))}
+                          className="bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 outline-none focus:border-blue-500 cursor-pointer"
+                        >
+                          <option value={5}>5</option>
+                          <option value={10}>10</option>
+                          <option value={20}>20</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleBatchDraft}
+                          className="flex-1 py-2.5 bg-white/5 border border-white/10 rounded-xl text-xs font-semibold hover:bg-white/10 transition-colors text-slate-200"
+                        >
+                          Copy Batch Drafts (Up to {batchSize})
+                        </button>
+                      </div>
                     </div>
 
                     <div className="glass p-6 rounded-2xl space-y-3 flex flex-col">
@@ -934,13 +1041,71 @@ const App = () => {
                     )}
                   </div>
                 </div>
-                <div className="flex items-center justify-between px-1 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400">
                   <span>
                     Showing <span className="text-slate-200 font-semibold">{Math.min(visibleCount, filteredBrokers.length)}</span> of{' '}
                     <span className="text-slate-200 font-semibold">{filteredBrokers.length}</span> matches
                     {filteredBrokers.length !== brokers.length ? ` (${brokers.length} total)` : ''}
                   </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {filteredBrokers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={selectVisibleBrokers}
+                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-slate-300 transition-colors"
+                      >
+                        Select Visible ({Math.min(visibleCount, filteredBrokers.length)})
+                      </button>
+                    )}
+                    {selectedIds.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearSelection}
+                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-slate-300 transition-colors"
+                      >
+                        Clear ({selectedIds.size})
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {selectedIds.size > 0 && (
+                  <div className="sticky top-2 z-30 glass bg-[#0b0d12]/95 border border-blue-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 shadow-xl">
+                    <span className="text-xs font-semibold text-blue-200">
+                      {selectedIds.size} selected
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleBulkStatus('pending')}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-semibold transition-colors"
+                      >
+                        Mark In Progress
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkStatus('done')}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-semibold transition-colors"
+                      >
+                        Mark Removed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkStatus('notstarted')}
+                        className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold transition-colors"
+                      >
+                        Mark Not Started
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleBulkCopyDrafts}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5"
+                      >
+                        <Copy size={13} />
+                        Copy Email Drafts
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -951,6 +1116,8 @@ const App = () => {
                     status={progress[broker[0]]}
                     note={notes[broker[0]]}
                     network={brokerNetworkMap[broker[0]]}
+                    selected={selectedIds.has(broker[0])}
+                    onToggleSelect={toggleSelectBroker}
                     onSimulate={handleSimulate}
                     onStatusChange={handleStatusChange}
                     onCascadeStatus={handleCascadeStatus}
@@ -1248,6 +1415,14 @@ const App = () => {
                   >
                     <Copy size={15} />
                     Copy Email to Clipboard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadEml(selectedBroker, currentTemplate)}
+                    className="flex-1 py-3 bg-emerald-500/15 border border-emerald-500/30 hover:bg-emerald-500/25 text-emerald-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Download size={15} />
+                    Download .eml
                   </button>
                   <a
                     href={currentTemplate?.mailto}

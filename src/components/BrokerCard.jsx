@@ -16,6 +16,8 @@ const BrokerCard = ({
   status = 'notstarted',
   note = '',
   network = null,
+  selected = false,
+  onToggleSelect,
   onSimulate,
   onStatusChange,
   onCascadeStatus,
@@ -52,11 +54,24 @@ const BrokerCard = ({
   return (
     <div
       className={`glass glass-card rounded-xl flex flex-col border transition-colors duration-200 ${
-        status === 'done' ? 'border-emerald-500/25' : 'border-white/10'
+        selected
+          ? 'border-blue-500/70 bg-blue-500/[0.04]'
+          : status === 'done'
+            ? 'border-emerald-500/25'
+            : 'border-white/10'
       } hover:border-blue-500/40 overflow-hidden`}
     >
       <div className="p-5 flex flex-col gap-3">
-        <div className="flex justify-between items-start gap-4">
+        <div className="flex justify-between items-start gap-3">
+          {onToggleSelect && (
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={() => onToggleSelect(id)}
+              aria-label={`Select ${name}`}
+              className="mt-1 w-4 h-4 accent-blue-600 rounded cursor-pointer shrink-0"
+            />
+          )}
           <div className="flex-1 min-w-0">
             <h3 className="text-base font-bold text-white truncate mb-1">{name}</h3>
             <div className="flex flex-wrap gap-2 items-center">

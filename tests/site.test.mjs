@@ -16,7 +16,7 @@ import {
   loadState,
   saveState,
 } from '../src/utils/storage.js';
-import { generateEmailTemplate } from '../src/utils/simulator.js';
+import { buildEmlContent, generateEmailTemplate, sanitizeFilename } from '../src/utils/simulator.js';
 import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
@@ -398,4 +398,27 @@ test('buildParentNetworks groups shared suppression portals accurately', () => {
   assert.equal(nets['suppression.peopleconnect.us'].count, 13);
   assert.equal(nets['beenverified.com'].count, 5);
   assert.equal(nets['spokeo.com'].count, 4);
+});
+
+test('buildEmlContent and sanitizeFilename produce RFC-safe draft files', () => {
+  assert.equal(sanitizeFilename('../../Evil Broker "Inc."!'), 'evil-broker-inc');
+  assert.equal(sanitizeFilename('   '), 'data-broker');
+  assert.equal(sanitizeFilename('a'.repeat(80)).length, 48);
+
+  const eml = buildEmlContent(
+    {
+      to: 'privacy@example.com\r\nBcc: attacker@evil.test',
+      subject: 'Deletion Request\r\nInjected: yes',
+      body: 'Line 1\nLine 2',
+    },
+    'ada@example.com\r\nCc: bad@evil.test',
+  );
+  assert.match(eml, /^From: ada@example\.comCc:bad@evil\.test\r\n/m);
+  assert.match(eml, /^To: privacy@example\.comBcc:attacker@evil\.test\r\n/m);
+  assert.match(eml, /^Subject: Deletion Request Injected: yes\r\n/m);
+  assert.match(eml, /^MIME-Version: 1\.0\r\n/m);
+  assert.match(eml, /^X-Unsent: 1\r\n/m);
+  assert.ok(eml.endsWith('\r\n\r\nLine 1\r\nLine 2\r\n'));
+  assert.equal(eml.includes('\nBcc:'), false);
+  assert.equal(eml.includes('\nInjected:'), false);
 });

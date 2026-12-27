@@ -116,3 +116,57 @@ export async function copyToClipboard(text) {
     return false;
   }
 }
+
+export function sanitizeHeaderValue(raw) {
+  return String(raw || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function sanitizeFilename(raw) {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'data-broker';
+}
+
+export function buildEmlContent(template, fromEmail = '') {
+  const to = sanitizeHeaderValue(template?.to).replace(/[?&<>'"\s]/g, '');
+  const subject = sanitizeHeaderValue(template?.subject);
+  const safeFrom = sanitizeHeaderValue(fromEmail).replace(/[?&<>'"\s]/g, '');
+  const body = String(template?.body || '').replace(/\r?\n/g, '\r\n');
+  const headers = [];
+  if (safeFrom && safeFrom.includes('@')) {
+    headers.push(`From: ${safeFrom}`);
+  }
+  headers.push(
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    `Date: ${new Date().toUTCString()}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: 8bit',
+    'X-Unsent: 1',
+  );
+  return `${headers.join('\r\n')}\r\n\r\n${body}\r\n`;
+}
+
+export function downloadEmlDraft(brokerName, template, fromEmail = '') {
+  try {
+    const eml = buildEmlContent(template, fromEmail);
+    const filename = `${sanitizeFilename(brokerName)}-deletion-request.eml`;
+    const blob = new Blob([eml], { type: 'message/rfc822;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return { ok: true, filename };
+  } catch (error) {
+    console.error('EML download failed:', error);
+    return { ok: false, error: 'download_failed' };
+  }
+}
