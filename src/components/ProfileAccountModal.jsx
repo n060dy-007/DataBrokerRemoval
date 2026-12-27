@@ -22,6 +22,7 @@ export default function ProfileAccountModal({
   authError,
   onGetVaultSnapshot,
   onApplySyncedVault,
+  onBeforeSignOut,
 }) {
   const {
     isAuthenticated,
@@ -46,6 +47,11 @@ export default function ProfileAccountModal({
   });
 
   if (!open) return null;
+
+  const handleSignOut = async () => {
+    if (onBeforeSignOut) onBeforeSignOut();
+    await signOut();
+  };
 
   return (
     <div
@@ -178,7 +184,7 @@ export default function ProfileAccountModal({
                 <button
                   type="button"
                   disabled={signingOut}
-                  onClick={signOut}
+                  onClick={handleSignOut}
                   className="px-4 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 transition-colors disabled:opacity-50"
                 >
                   <LogOut size={14} />

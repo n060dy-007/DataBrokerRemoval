@@ -11,7 +11,7 @@ import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
 import { generateEmailTemplate, createGmailDraft, copyBatchDrafts, copyToClipboard } from './utils/simulator';
-import { saveState, loadState, clearState } from './utils/storage';
+import { saveState, loadState, clearState, clearLegacyState, clearAllStates } from './utils/storage';
 
 const VIEW_META = {
   dashboard: 'Overview',
@@ -32,6 +32,15 @@ const createLogId = (offset = 0) =>
     ? crypto.randomUUID()
     : `${Date.now()}-${offset}-${Math.random().toString(36).slice(2, 8)}`;
 
+const EMPTY_USER_DATA = {
+  fullName: '',
+  email: '',
+  phone: '',
+  address: '',
+  city: '',
+  state: '',
+};
+
 const App = () => {
   const [currentView, setCurrentView] = useState('dashboard');
 
@@ -48,14 +57,7 @@ const App = () => {
 
   const [progress, setProgress] = useState({});
   const [notes, setNotes] = useState({});
-  const [userData, setUserData] = useState({
-    fullName: '',
-    email: '',
-    phone: '',
-    address: '',
-    city: '',
-    state: ''
-  });
+  const [userData, setUserData] = useState(EMPTY_USER_DATA);
   const [activityLog, setActivityLog] = useState([]);
   const [isLoaded, setIsLoaded] = useState(false);
 
@@ -82,6 +84,7 @@ const App = () => {
 
   useEffect(() => {
     let active = true;
+    clearLegacyState();
     const params = new URLSearchParams(window.location.search);
     const errParam = params.get('auth_error');
     const loggedOutParam = params.get('logged_out');
@@ -92,6 +95,7 @@ const App = () => {
       dirty = true;
     }
     if (loggedOutParam) {
+      clearAllStates();
       setLoggedOutNotice(true);
       params.delete('logged_out');
       dirty = true;
@@ -113,6 +117,9 @@ const App = () => {
   }, []);
 
   const isAuthenticated = Boolean(hubAuth?.authenticated);
+  const authScopeId = isAuthenticated
+    ? hubAuth?.user?.id || hubAuth?.user?.email || null
+    : null;
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -121,6 +128,13 @@ const App = () => {
       setDataLoading(true);
       setDataError(null);
       setIsLoaded(false);
+      setProgress({});
+      setNotes({});
+      setUserData(EMPTY_USER_DATA);
+      setActivityLog([]);
+      setSelectedBroker(null);
+      setShowSimulator(false);
+      setAuthModalOpen(false);
       return undefined;
     }
 
@@ -146,17 +160,19 @@ const App = () => {
       setDataLoading(false);
     });
 
-    const saved = loadState();
-    if (saved) {
-      if (saved.progress) setProgress(saved.progress);
-      if (saved.notes) setNotes(saved.notes);
-      if (saved.userInfo) setUserData((prev) => ({ ...prev, ...saved.userInfo }));
-      if (saved.activityLog) setActivityLog(saved.activityLog);
-    }
+    const saved = loadState(authScopeId);
+    setProgress(saved?.progress && typeof saved.progress === 'object' ? saved.progress : {});
+    setNotes(saved?.notes && typeof saved.notes === 'object' ? saved.notes : {});
+    setUserData(
+      saved?.userInfo && typeof saved.userInfo === 'object'
+        ? { ...EMPTY_USER_DATA, ...saved.userInfo }
+        : EMPTY_USER_DATA
+    );
+    setActivityLog(Array.isArray(saved?.activityLog) ? saved.activityLog.slice(0, 100) : []);
     setIsLoaded(true);
 
     return () => { mounted = false; };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, authScopeId]);
 
   useEffect(() => {
     if (!showSimulator) return undefined;
@@ -194,10 +210,10 @@ const App = () => {
   }, []);
 
   useEffect(() => {
-    if (isAuthenticated && isLoaded) {
-      saveState({ progress, notes, userInfo: userData, activityLog });
+    if (isAuthenticated && isLoaded && authScopeId) {
+      saveState({ progress, notes, userInfo: userData, activityLog }, authScopeId);
     }
-  }, [progress, notes, userData, activityLog, isLoaded, isAuthenticated]);
+  }, [progress, notes, userData, activityLog, isLoaded, isAuthenticated, authScopeId]);
 
   const stats = useMemo(() => {
     const total = brokers.length;
@@ -318,9 +334,13 @@ const App = () => {
     showToast(`${result.message} Paste into your email client to send each request.`, 'success');
   };
 
+  const handleBeforeSignOut = useCallback(() => {
+    clearAllStates();
+  }, []);
+
   const handleReset = () => {
     if (confirm('Clear all local progress, notes, and profile details? This cannot be undone.')) {
-      clearState();
+      clearState(authScopeId);
       window.location.reload();
     }
   };
@@ -917,7 +937,7 @@ const App = () => {
                 <div className="mt-6 p-4 bg-blue-950/30 rounded-xl border border-blue-500/20 flex gap-3">
                   <Shield className="text-blue-400 shrink-0 mt-0.5" size={18} />
                   <p className="text-xs text-blue-200 leading-relaxed">
-                    Data stays in your browser&apos;s local storage unless you sign in and explicitly save an encrypted backup to auth.aisecurity.win.
+                    Data is scoped to your account in this browser&apos;s local storage and cleared on sign-out. Save an encrypted backup to auth.aisecurity.win to keep it across devices.
                   </p>
                 </div>
               </div>
@@ -1108,6 +1128,7 @@ const App = () => {
         authError={authError}
         onGetVaultSnapshot={getVaultSnapshot}
         onApplySyncedVault={applySyncedVault}
+        onBeforeSignOut={handleBeforeSignOut}
       />
     </div>
   );

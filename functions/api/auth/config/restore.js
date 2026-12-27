@@ -7,3 +7,10 @@ export function onRequestPost({ request, env }) {
 export function onRequestOptions({ request }) {
   return handleOptionsDisallowed(request, 'POST');
 }
+
+export function onRequest({ request, env }) {
+  if (request.method === 'POST') {
+    return auth.handleRestoreUserConfig(request, env);
+  }
+  return handleOptionsDisallowed(request, 'POST');
+}

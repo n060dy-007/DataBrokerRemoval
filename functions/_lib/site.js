@@ -6,8 +6,20 @@ import {
 } from './hubAuth.js';
 
 const MAX_ACTIVITY_ENTRIES = 100;
+const MAX_BROKER_ENTRIES = 750;
+const MAX_PREFERENCE_ENTRIES = 50;
+const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ALLOWED_PROGRESS_STATUSES = new Set(['notstarted', 'pending', 'done']);
 const ALLOWED_SETTINGS_KEYS = ['progress', 'notes', 'userInfo', 'activityLog', 'preferences'];
 const ALLOWED_USER_INFO_FIELDS = ['fullName', 'email', 'phone', 'address', 'city', 'state'];
+const ALLOWED_ACTIVITY_FIELDS = ['id', 'timestamp', 'broker', 'action', 'details'];
+const ACTIVITY_STRING_LIMITS = {
+  id: 64,
+  timestamp: 64,
+  broker: 120,
+  action: 80,
+  details: 300,
+};
 
 export function normalizeSettings(raw) {
   if (!isPlainObject(raw)) return { ok: false, error: 'invalid_settings' };
@@ -18,14 +30,35 @@ export function normalizeSettings(raw) {
   const out = {};
   if (raw.progress !== undefined) {
     if (!isPlainObject(raw.progress)) return { ok: false, error: 'invalid_progress' };
-    out.progress = raw.progress;
+    const entries = Object.entries(raw.progress);
+    if (entries.length > MAX_BROKER_ENTRIES) return { ok: false, error: 'invalid_progress' };
+    const progress = {};
+    for (const [k, v] of entries) {
+      if (!KEY_RE.test(k) || typeof v !== 'string' || !ALLOWED_PROGRESS_STATUSES.has(v)) {
+        return { ok: false, error: 'invalid_progress' };
+      }
+      progress[k] = v;
+    }
+    out.progress = progress;
   }
   if (raw.notes !== undefined) {
     if (!isPlainObject(raw.notes)) return { ok: false, error: 'invalid_notes' };
-    out.notes = raw.notes;
+    const entries = Object.entries(raw.notes);
+    if (entries.length > MAX_BROKER_ENTRIES) return { ok: false, error: 'invalid_notes' };
+    const notes = {};
+    for (const [k, v] of entries) {
+      if (!KEY_RE.test(k) || typeof v !== 'string') {
+        return { ok: false, error: 'invalid_notes' };
+      }
+      notes[k] = v.slice(0, 1000);
+    }
+    out.notes = notes;
   }
   if (raw.userInfo !== undefined) {
     if (!isPlainObject(raw.userInfo)) return { ok: false, error: 'invalid_user_info' };
+    if (findUnknownKeys(raw.userInfo, ALLOWED_USER_INFO_FIELDS).length > 0) {
+      return { ok: false, error: 'invalid_user_info' };
+    }
     const info = {};
     for (const field of ALLOWED_USER_INFO_FIELDS) {
       if (raw.userInfo[field] !== undefined) {
@@ -37,11 +70,49 @@ export function normalizeSettings(raw) {
   }
   if (raw.activityLog !== undefined) {
     if (!Array.isArray(raw.activityLog)) return { ok: false, error: 'invalid_activity_log' };
-    out.activityLog = raw.activityLog.slice(0, MAX_ACTIVITY_ENTRIES);
+    const sanitizedLog = [];
+    for (const item of raw.activityLog.slice(0, MAX_ACTIVITY_ENTRIES)) {
+      if (!isPlainObject(item)) return { ok: false, error: 'invalid_activity_log' };
+      if (findUnknownKeys(item, ALLOWED_ACTIVITY_FIELDS).length > 0) {
+        return { ok: false, error: 'invalid_activity_log' };
+      }
+      const entry = {};
+      for (const field of ALLOWED_ACTIVITY_FIELDS) {
+        if (item[field] === undefined) continue;
+        const val = item[field];
+        if (field === 'id') {
+          if ((typeof val === 'string' && val.length <= ACTIVITY_STRING_LIMITS.id)
+            || (typeof val === 'number' && Number.isFinite(val))) {
+            entry.id = val;
+          } else {
+            return { ok: false, error: 'invalid_activity_log' };
+          }
+        } else if (typeof val === 'string' && val.length <= ACTIVITY_STRING_LIMITS[field]) {
+          entry[field] = val;
+        } else {
+          return { ok: false, error: 'invalid_activity_log' };
+        }
+      }
+      sanitizedLog.push(entry);
+    }
+    out.activityLog = sanitizedLog;
   }
   if (raw.preferences !== undefined) {
     if (!isPlainObject(raw.preferences)) return { ok: false, error: 'invalid_preferences' };
-    out.preferences = raw.preferences;
+    const entries = Object.entries(raw.preferences);
+    if (entries.length > MAX_PREFERENCE_ENTRIES) return { ok: false, error: 'invalid_preferences' };
+    const preferences = {};
+    for (const [k, v] of entries) {
+      if (!KEY_RE.test(k)) return { ok: false, error: 'invalid_preferences' };
+      if (typeof v === 'string') {
+        preferences[k] = v.slice(0, 200);
+      } else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') {
+        preferences[k] = v;
+      } else {
+        return { ok: false, error: 'invalid_preferences' };
+      }
+    }
+    out.preferences = preferences;
   }
   return { ok: true, settings: out };
 }

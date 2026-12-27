@@ -7,3 +7,10 @@ export function onRequestGet({ request, env }) {
 export function onRequestOptions({ request }) {
   return handleOptionsDisallowed(request, 'GET');
 }
+
+export function onRequest({ request, env }) {
+  if (request.method === 'GET') {
+    return auth.handleGetAuthMe(request, env);
+  }
+  return handleOptionsDisallowed(request, 'GET');
+}
