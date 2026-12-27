@@ -142,7 +142,7 @@ const App = () => {
     const removedView = Object.values(progress).filter(s => s === 'done').length;
     const pendingView = Object.values(progress).filter(s => s === 'pending').length;
     const remaining = total - removedView;
-    const progressPct = Math.round((removedView / total) * 100);
+    const progressPct = total > 0 ? Math.round((removedView / total) * 100) : 0;
     
     return { total, removed: removedView, pending: pendingView, remaining, progressPct };
   }, [brokers, progress]);

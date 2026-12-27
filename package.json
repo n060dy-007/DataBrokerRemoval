@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy:cloudflare": "npm run build && npx wrangler pages deploy dist --project-name=antigravity-dbr",
+    "test": "node --test tests/hub_auth.test.mjs",
+    "deploy:cloudflare": "npm run build && npx wrangler pages deploy dist --project-name=databrokerremoval",
     "cf:preview": "npm run build && npx wrangler pages dev dist"
   },
   "dependencies": {

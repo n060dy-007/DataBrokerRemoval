@@ -1,3 +1,0 @@
-# Cloudflare Pages SPA fallback for the Data Broker Removal Agent
-# Ensures client-side routing works (even though we use view state, not real routes)
-/*    /index.html   200
