@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs",
+    "audit:brokers": "node scripts/audit-brokers.mjs",
     "deploy:cloudflare": "npm run build && npx wrangler pages deploy dist --project-name=databrokerremoval",
     "cf:preview": "npm run build && npx wrangler pages dev dist"
   },

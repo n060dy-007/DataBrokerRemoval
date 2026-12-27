@@ -17,6 +17,7 @@ import {
   saveState,
 } from '../src/utils/storage.js';
 import { generateEmailTemplate } from '../src/utils/simulator.js';
+import { CM, R } from '../src/data/brokers.js';
 
 function createMemoryStorage() {
   const store = new Map();
@@ -294,4 +295,40 @@ test('generateEmailTemplate sanitizes CRLF in subject and unsafe chars in mailto
   const tpl2 = generateEmailTemplate(emptyEmailBroker, { fullName: 'Ada', email: 'ada@example.com' });
   assert.equal(tpl2.to, 'privacy@data-broker.com');
   assert.equal(tpl2.mailto.startsWith('mailto:privacy@data-broker.com?subject='), true);
+});
+
+test('broker dataset satisfies schema and uniqueness invariants', () => {
+  const idRe = /^[A-Za-z0-9_-]{1,64}$/;
+  const emailRe = /^[^\s@?&<>'"]+@[^\s@?&<>'"]+\.[^\s@?&<>'"]+$/;
+  const validRisk = new Set(['h', 'm', 'l']);
+  const validMethod = new Set(['w', 'e']);
+  const validDiff = new Set(['e', 'm', 'h']);
+  const validPrio = new Set(['c', 'h', 'n']);
+  const ids = new Set();
+  const names = new Set();
+
+  assert.ok(Array.isArray(R) && R.length >= 679);
+  for (const row of R) {
+    assert.equal(Array.isArray(row) && row.length === 11, true);
+    const [id, name, cat, risk, url, method, diff, time, email, types, prio] = row;
+    assert.match(id, idRe);
+    assert.equal(ids.has(id), false, `duplicate id: ${id}`);
+    ids.add(id);
+
+    assert.ok(typeof name === 'string' && name.trim().length > 0);
+    const lowerName = name.trim().toLowerCase();
+    assert.equal(names.has(lowerName), false, `duplicate name: ${name}`);
+    names.add(lowerName);
+
+    assert.equal(Object.prototype.hasOwnProperty.call(CM, cat), true, `invalid category: ${cat}`);
+    assert.equal(validRisk.has(risk), true, `invalid risk: ${risk}`);
+    const parsedUrl = new URL(url);
+    assert.equal(parsedUrl.protocol, 'https:', `non-HTTPS URL for ${id}: ${url}`);
+    assert.equal(validMethod.has(method), true, `invalid method: ${method}`);
+    assert.equal(validDiff.has(diff), true, `invalid difficulty: ${diff}`);
+    assert.ok(typeof time === 'string' && time.trim().length > 0, `empty time for ${id}`);
+    assert.equal(email === '' || emailRe.test(email), true, `invalid email for ${id}: ${email}`);
+    assert.ok(typeof types === 'string' && types.trim().length > 0, `empty types for ${id}`);
+    assert.equal(validPrio.has(prio), true, `invalid priority for ${id}: ${prio}`);
+  }
 });
