@@ -1270,7 +1270,7 @@ const App = () => {
                   <span>
                     Showing <span className="text-slate-200 font-semibold">{Math.min(visibleCount, filteredBrokers.length)}</span> of{' '}
                     <span className="text-slate-200 font-semibold">{filteredBrokers.length}</span> matches
-                    {filteredBrokers.length !== brokers.length ? ` (${brokers.length} total)` : ''}
+                    {filteredBrokers.length !== allBrokers.length ? ` (${allBrokers.length} total)` : ''}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     {filteredBrokers.length > 0 && (
