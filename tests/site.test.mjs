@@ -19,6 +19,7 @@ import {
 import { generateEmailTemplate } from '../src/utils/simulator.js';
 import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
 import { CM, R } from '../src/data/brokers.js';
+import { buildParentNetworks } from '../src/data/networks.js';
 
 function createMemoryStorage() {
   const store = new Map();
@@ -225,6 +226,8 @@ test('GET /api/brokers fails closed, clears stale cookie, and returns full broke
   assert.equal(body.ok, true);
   assert.equal(body.brokers.length, R.length);
   assert.equal(body.categories.P, 'People Search');
+  assert.equal(body.networks['suppression.peopleconnect.us'].count, 13);
+  assert.equal(body.networks['suppression.peopleconnect.us'].name, 'PeopleConnect');
 
   const optRes = brokersRoute.onRequestOptions({
     request: new Request('https://d4t4.win/api/brokers', { method: 'OPTIONS' }),
@@ -380,4 +383,19 @@ test('brokerFilters supports deep search, status/risk/method filters, and sortin
     filterAndSortBrokers(sample, progress, { sortBy: 'difficulty' }).map((x) => x[0]),
     ['b', 'c', 'a'],
   );
+});
+
+test('buildParentNetworks groups shared suppression portals accurately', () => {
+  const nets = buildParentNetworks(R);
+  const values = Object.values(nets);
+  assert.ok(values.length >= 20);
+  for (const net of values) {
+    assert.ok(net.count >= 2);
+    assert.equal(net.count, net.brokerIds.length);
+    assert.equal(new URL(net.portalUrl).protocol, 'https:');
+    assert.ok(typeof net.name === 'string' && net.name.length > 0);
+  }
+  assert.equal(nets['suppression.peopleconnect.us'].count, 13);
+  assert.equal(nets['beenverified.com'].count, 5);
+  assert.equal(nets['spokeo.com'].count, 4);
 });

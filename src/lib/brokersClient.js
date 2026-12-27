@@ -16,6 +16,7 @@ export async function fetchBrokers() {
       ok: true,
       brokers: Array.isArray(data.brokers) ? data.brokers : [],
       categories: data.categories && typeof data.categories === 'object' ? data.categories : {},
+      networks: data.networks && typeof data.networks === 'object' ? data.networks : {},
     };
   } catch (err) {
     return {

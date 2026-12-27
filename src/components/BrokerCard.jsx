@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check } from 'lucide-react';
+import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check, Layers } from 'lucide-react';
 
 const safeOptOutUrl = (raw) => {
   if (typeof raw !== 'string') return null;
@@ -15,8 +15,10 @@ const BrokerCard = ({
   broker,
   status = 'notstarted',
   note = '',
+  network = null,
   onSimulate,
   onStatusChange,
+  onCascadeStatus,
   onNoteChange
 }) => {
   const [id, name, , risk, url, method, diff, time, email, types, priority] = broker;
@@ -70,6 +72,15 @@ const BrokerCard = ({
               {priority === 'h' && (
                 <span className="text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded leading-none uppercase">
                   High
+                </span>
+              )}
+              {network && network.count >= 2 && (
+                <span
+                  title={network.note}
+                  className="text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/25 px-1.5 py-0.5 rounded leading-none inline-flex items-center gap-1"
+                >
+                  <Layers size={10} />
+                  {network.name} · {network.count}
                 </span>
               )}
             </div>
@@ -132,6 +143,34 @@ const BrokerCard = ({
           </div>
         </div>
       </div>
+
+      {network && network.count >= 2 && onCascadeStatus && (
+        <div className="px-5 pb-3">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-[10px]">
+            <span className="text-blue-200 font-medium truncate" title={network.note}>
+              Shared portal ({network.count} sites)
+            </span>
+            <div className="flex gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onCascadeStatus(network, 'pending')}
+                className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 font-semibold transition-colors"
+                title={`Mark all ${network.count} brokers in ${network.name} as In Progress`}
+              >
+                All Pending
+              </button>
+              <button
+                type="button"
+                onClick={() => onCascadeStatus(network, 'done')}
+                className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 font-semibold transition-colors"
+                title={`Mark all ${network.count} brokers in ${network.name} as Removed`}
+              >
+                All Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="px-5 pb-4">
         <button

@@ -75,6 +75,7 @@ const App = () => {
 
   const [brokers, setBrokers] = useState([]);
   const [categories, setCategories] = useState({});
+  const [networks, setNetworks] = useState({});
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState(null);
 
@@ -131,6 +132,7 @@ const App = () => {
     if (!isAuthenticated) {
       setBrokers([]);
       setCategories({});
+      setNetworks({});
       setDataLoading(true);
       setDataError(null);
       setIsLoaded(false);
@@ -163,6 +165,7 @@ const App = () => {
       }
       setBrokers(res.brokers);
       setCategories(res.categories);
+      setNetworks(res.networks || {});
       setDataLoading(false);
     });
 
@@ -277,6 +280,36 @@ const App = () => {
   const handleNoteChange = useCallback((id, note) => {
     setNotes((prev) => ({ ...prev, [id]: note }));
   }, []);
+
+  const brokerNetworkMap = useMemo(() => {
+    const map = {};
+    for (const net of Object.values(networks)) {
+      if (!net || !Array.isArray(net.brokerIds)) continue;
+      for (const bid of net.brokerIds) {
+        map[bid] = net;
+      }
+    }
+    return map;
+  }, [networks]);
+
+  const handleCascadeStatus = useCallback((network, nextStatus) => {
+    if (!network || !Array.isArray(network.brokerIds) || network.brokerIds.length === 0) return;
+    setProgress((prev) => {
+      const next = { ...prev };
+      for (const bid of network.brokerIds) next[bid] = nextStatus;
+      return next;
+    });
+    const label = nextStatus === 'done' ? 'Removed' : nextStatus === 'pending' ? 'In Progress' : 'Not Started';
+    const entry = {
+      id: createLogId(),
+      timestamp: new Date().toISOString(),
+      broker: `${network.name} (${network.count} sites)`,
+      action: 'Network Cascade',
+      details: `Marked all as ${label}`,
+    };
+    setActivityLog((prev) => [entry, ...prev].slice(0, 100));
+    showToast(`Updated ${network.count} brokers in ${network.name} to ${label}.`, 'success');
+  }, [showToast]);
 
   const addLog = useCallback((brokerName, action, details) => {
     const entry = {
@@ -917,8 +950,10 @@ const App = () => {
                     broker={broker}
                     status={progress[broker[0]]}
                     note={notes[broker[0]]}
+                    network={brokerNetworkMap[broker[0]]}
                     onSimulate={handleSimulate}
                     onStatusChange={handleStatusChange}
+                    onCascadeStatus={handleCascadeStatus}
                     onNoteChange={handleNoteChange}
                   />
                 ))}
