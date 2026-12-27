@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { 
-  Search, Shield, Mail, X, Copy, Check, 
-  AlertCircle, LayoutGrid, BarChart3, 
+  Search, Shield, Mail, X, Copy, Check, Globe,
+  AlertCircle, LayoutGrid, BarChart3, LogIn,
   History, User, Play, Sparkles, LogOut, Trash2, RefreshCw, MapPin, Phone
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import BrokerCard from './components/BrokerCard';
+import ProfileAccountModal from './components/ProfileAccountModal';
+import { fetchHubAuth } from './lib/hubAuthClient';
 import { generateEmailTemplate, createGmailDraft, copyToClipboard } from './utils/simulator';
 import { saveState, loadState, clearState } from './utils/storage';
 
@@ -35,6 +37,11 @@ const App = () => {
   });
   const [activityLog, setActivityLog] = useState([]);
   const [isLoaded, setIsLoaded] = useState(false);
+
+  // Profile Hub auth state
+  const [hubAuth, setHubAuth] = useState(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authError, setAuthError] = useState('');
 
   // Large dataset loaded asynchronously for better Cloudflare / bundle splitting
   const [brokers, setBrokers] = useState([]);
@@ -73,6 +80,53 @@ const App = () => {
     setIsLoaded(true);
 
     return () => { mounted = false; };
+  }, []);
+
+  // Hydrate Profile Hub session and handle OAuth callback error flags
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const errParam = params.get('auth_error');
+    if (errParam) {
+      setAuthError(errParam);
+      setAuthModalOpen(true);
+      params.delete('auth_error');
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
+      );
+    }
+    fetchHubAuth().then((data) => {
+      if (active) setHubAuth(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const getVaultSnapshot = useCallback(() => ({
+    progress,
+    notes,
+    userInfo: userData,
+    activityLog: activityLog.slice(0, 100),
+  }), [progress, notes, userData, activityLog]);
+
+  const applySyncedVault = useCallback((settings) => {
+    if (!settings || typeof settings !== 'object') return;
+    if (settings.progress && typeof settings.progress === 'object') {
+      setProgress(settings.progress);
+    }
+    if (settings.notes && typeof settings.notes === 'object') {
+      setNotes(settings.notes);
+    }
+    if (settings.userInfo && typeof settings.userInfo === 'object') {
+      setUserData((prev) => ({ ...prev, ...settings.userInfo }));
+    }
+    if (Array.isArray(settings.activityLog)) {
+      setActivityLog(settings.activityLog.slice(0, 100));
+    }
   }, []);
 
   // Save state whenever important data changes
@@ -332,10 +386,18 @@ const App = () => {
             <Shield className="text-blue-500" size={20} />
             <h1 className="text-sm font-black tracking-tighter uppercase italic">Antigravity</h1>
           </div>
-          <div className="flex gap-4">
+          <div className="flex gap-4 items-center">
              <button onClick={() => setCurrentView('dashboard')} className={currentView === 'dashboard' ? 'text-blue-500' : 'text-slate-500'}><BarChart3 size={20} /></button>
              <button onClick={() => setCurrentView('brokers')} className={currentView === 'brokers' ? 'text-blue-500' : 'text-slate-500'}><LayoutGrid size={20} /></button>
              <button onClick={() => setCurrentView('profile')} className={currentView === 'profile' ? 'text-blue-500' : 'text-slate-500'}><User size={20} /></button>
+             <button
+               type="button"
+               onClick={() => setAuthModalOpen(true)}
+               className={hubAuth?.authenticated ? 'text-emerald-400' : 'text-blue-400'}
+               aria-label={hubAuth?.authenticated ? 'Open Profile Hub account' : 'Sign in with Profile Hub'}
+             >
+               {hubAuth?.authenticated ? <Shield size={20} /> : <LogIn size={20} />}
+             </button>
           </div>
         </nav>
 
@@ -352,16 +414,29 @@ const App = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             <div className="glass px-4 py-2 rounded-xl border-white/5 hidden md:block">
               <p className="text-[10px] font-bold text-slate-500 uppercase tracking-tighter mb-0.5">Deployment Stats</p>
               <p className="text-xs font-bold text-white uppercase italic tracking-widest">
                 <span className="text-emerald-400">{stats.removed}</span> Done / <span className="text-blue-400">{stats.remaining}</span> Active
               </p>
             </div>
-            <div className="w-10 h-10 rounded-full border border-blue-500/20 p-0.5 animate-spin-slow">
-               <div className="w-full h-full rounded-full border-2 border-t-blue-500 border-r-transparent border-b-transparent border-l-transparent" />
-            </div>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className={`px-4 py-2.5 rounded-xl border text-[11px] font-black uppercase tracking-widest inline-flex items-center gap-2 transition-colors ${
+                hubAuth?.authenticated
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-blue-600 border-blue-500/40 text-white hover:bg-blue-500'
+              }`}
+            >
+              {hubAuth?.authenticated ? <Shield size={14} /> : <LogIn size={14} />}
+              <span>
+                {hubAuth?.authenticated
+                  ? hubAuth.profile?.displayName || hubAuth.profile?.username || 'Profile Hub'
+                  : 'Sign In'}
+              </span>
+            </button>
           </div>
         </header>
 
@@ -625,10 +700,49 @@ const App = () => {
                     ))}
                   </div>
 
-                  <div className="mt-12 p-6 bg-blue-900/10 rounded-2xl border border-blue-500/10 flex gap-4">
+                  <div className="mt-10 p-5 rounded-2xl bg-black/40 border border-white/10 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Shield className={hubAuth?.authenticated ? 'text-emerald-400' : 'text-blue-400'} size={18} />
+                        <span className="text-xs font-black uppercase tracking-widest text-white">
+                          Profile Hub Sync
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                        {hubAuth?.authenticated ? 'Connected to auth.aisecurity.win' : 'Not signed in'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAuthModalOpen(true)}
+                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-black uppercase tracking-widest inline-flex items-center gap-1.5"
+                      >
+                        <LogIn size={12} />
+                        <span>{hubAuth?.authenticated ? 'Manage Backup & Sync' : 'Sign In to Sync'}</span>
+                      </button>
+                      {hubAuth?.authenticated && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUserData((prev) => ({
+                              ...prev,
+                              fullName: prev.fullName || hubAuth.profile?.displayName || '',
+                              email: prev.email || hubAuth.user?.email || '',
+                            }))
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-[10px] font-black uppercase tracking-widest"
+                        >
+                          Fill Name &amp; Email from Hub
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-6 p-6 bg-blue-900/10 rounded-2xl border border-blue-500/10 flex gap-4">
                     <Shield className="text-blue-500 shrink-0" size={24} />
                     <p className="text-[11px] text-blue-300 font-bold italic leading-relaxed uppercase">
-                      Data is encrypted in local vault. Antigravity never transmits target identifiers to external servers.
+                      Vault data stays in local browser storage unless you sign in and explicitly save an encrypted backup to auth.aisecurity.win.
                     </p>
                   </div>
                 </div>
@@ -816,7 +930,14 @@ const App = () => {
         )}
       </AnimatePresence>
 
-
+      <ProfileAccountModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        hubAuth={hubAuth}
+        authError={authError}
+        onGetVaultSnapshot={getVaultSnapshot}
+        onApplySyncedVault={applySyncedVault}
+      />
     </div>
   );
 };
