@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import BrokerCard from './components/BrokerCard';
+import CustomBrokersPanel from './components/CustomBrokersPanel';
+import ExportCenter from './components/ExportCenter';
 import LoginLanding from './components/LoginLanding';
 import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
@@ -89,6 +91,7 @@ const App = () => {
   const [progress, setProgress] = useState({});
   const [notes, setNotes] = useState({});
   const [timestamps, setTimestamps] = useState({});
+  const [customBrokers, setCustomBrokers] = useState([]);
   const [userData, setUserData] = useState(EMPTY_USER_DATA);
   const [activityLog, setActivityLog] = useState([]);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -171,6 +174,7 @@ const App = () => {
       setProgress({});
       setNotes({});
       setTimestamps({});
+      setCustomBrokers([]);
       setUserData(EMPTY_USER_DATA);
       setActivityLog([]);
       setSelectedBroker(null);
@@ -208,6 +212,7 @@ const App = () => {
     setProgress(saved?.progress && typeof saved.progress === 'object' ? saved.progress : {});
     setNotes(saved?.notes && typeof saved.notes === 'object' ? saved.notes : {});
     setTimestamps(saved?.timestamps && typeof saved.timestamps === 'object' ? saved.timestamps : {});
+    setCustomBrokers(Array.isArray(saved?.customBrokers) ? saved.customBrokers : []);
     setUserData(
       saved?.userInfo && typeof saved.userInfo === 'object'
         ? { ...EMPTY_USER_DATA, ...saved.userInfo }
@@ -243,7 +248,8 @@ const App = () => {
     activityLog: activityLog.slice(0, 100),
     universalOptOuts: universalProgress,
     timestamps,
-  }), [progress, notes, userData, activityLog, universalProgress, timestamps]);
+    customBrokers,
+  }), [progress, notes, userData, activityLog, universalProgress, timestamps, customBrokers]);
 
   const applySyncedVault = useCallback((settings) => {
     if (!settings || typeof settings !== 'object') return;
@@ -265,6 +271,9 @@ const App = () => {
     if (settings.timestamps && typeof settings.timestamps === 'object') {
       setTimestamps(settings.timestamps);
     }
+    if (Array.isArray(settings.customBrokers)) {
+      setCustomBrokers(settings.customBrokers);
+    }
   }, []);
 
   useEffect(() => {
@@ -276,22 +285,40 @@ const App = () => {
         activityLog,
         universalOptOuts: universalProgress,
         timestamps,
+        customBrokers,
       }, authScopeId);
     }
-  }, [progress, notes, userData, activityLog, universalProgress, timestamps, isLoaded, isAuthenticated, authScopeId]);
+  }, [progress, notes, userData, activityLog, universalProgress, timestamps, customBrokers, isLoaded, isAuthenticated, authScopeId]);
+
+  const allBrokers = useMemo(() => {
+    const customRows = customBrokers.map((cb) => ([
+      cb.id,
+      cb.name,
+      cb.category || 'P',
+      'm',
+      cb.url,
+      cb.email ? 'e' : 'w',
+      'm',
+      'Varies',
+      cb.email || '',
+      'Custom Entry',
+      'n',
+    ]));
+    return [...brokers, ...customRows];
+  }, [brokers, customBrokers]);
 
   const stats = useMemo(() => {
-    const total = brokers.length;
+    const total = allBrokers.length;
     const removed = Object.values(progress).filter((s) => s === 'done').length;
     const pending = Object.values(progress).filter((s) => s === 'pending').length;
-    const remaining = total - removed;
+    const remaining = Math.max(0, total - removed);
     const progressPct = total > 0 ? Math.round((removed / total) * 100) : 0;
-    const crucialCount = brokers.filter((b) => b[10] === 'c').length;
+    const crucialCount = allBrokers.filter((b) => b[10] === 'c').length;
     return { total, removed, pending, remaining, progressPct, crucialCount };
-  }, [brokers, progress]);
+  }, [allBrokers, progress]);
 
   const filteredBrokers = useMemo(() => (
-    filterAndSortBrokers(brokers, progress, {
+    filterAndSortBrokers(allBrokers, progress, {
       searchTerm,
       category,
       difficulty,
@@ -301,7 +328,7 @@ const App = () => {
       priorityOnly,
       sortBy,
     })
-  ), [brokers, progress, searchTerm, category, difficulty, statusFilter, riskFilter, methodFilter, priorityOnly, sortBy]);
+  ), [allBrokers, progress, searchTerm, category, difficulty, statusFilter, riskFilter, methodFilter, priorityOnly, sortBy]);
 
   useEffect(() => {
     setVisibleCount(48);
@@ -361,8 +388,43 @@ const App = () => {
   ), [universalItems, universalProgress]);
 
   const complianceBuckets = useMemo(() => (
-    computeComplianceBuckets(brokers, progress, timestamps)
-  ), [brokers, progress, timestamps]);
+    computeComplianceBuckets(allBrokers, progress, timestamps)
+  ), [allBrokers, progress, timestamps]);
+
+  const handleAddCustomBroker = useCallback((entry) => {
+    const rawId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const id = `custom_${rawId}`;
+    const record = { ...entry, id };
+    setCustomBrokers((prev) => [...prev, record]);
+    if (entry.note) {
+      setNotes((prev) => ({ ...prev, [id]: entry.note }));
+    }
+    addLog(entry.name, 'Custom Broker Added', entry.url);
+    showToast(`Added custom broker "${entry.name}".`, 'success');
+  }, [addLog, showToast]);
+
+  const handleRemoveCustomBroker = useCallback((id, name) => {
+    setCustomBrokers((prev) => prev.filter((cb) => cb.id !== id));
+    setProgress((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setNotes((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setTimestamps((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    addLog(name, 'Custom Broker Removed', id);
+    showToast(`Removed custom broker "${name}".`, 'info');
+  }, [addLog, showToast]);
 
   const handleStatusChange = useCallback((id, status) => {
     setProgress((prev) => ({ ...prev, [id]: status }));
@@ -816,7 +878,7 @@ const App = () => {
             </h1>
             <p className="text-slate-400 text-xs font-medium flex items-center gap-2">
               <Globe size={13} className="text-blue-400" />
-              Tracking {brokers.length} data brokers
+              Tracking {allBrokers.length} data brokers
             </p>
           </div>
 
@@ -1083,6 +1145,12 @@ const App = () => {
 
           {currentView === 'brokers' && (
             <div>
+              <CustomBrokersPanel
+                customBrokers={customBrokers}
+                categories={categories}
+                onAdd={handleAddCustomBroker}
+                onRemove={handleRemoveCustomBroker}
+              />
               <div className="mb-6 space-y-3">
                 <div className="glass p-3 rounded-2xl space-y-2.5">
                   <div className="relative flex items-center">
@@ -1544,8 +1612,18 @@ const App = () => {
           )}
 
           {currentView === 'activity' && (
-            <div className="max-w-4xl mx-auto">
-              <div className="glass rounded-2xl overflow-hidden">
+            <div className="max-w-4xl mx-auto space-y-6">
+              <ExportCenter
+                brokers={allBrokers}
+                categories={categories}
+                progress={progress}
+                notes={notes}
+                timestamps={timestamps}
+                snapshot={getVaultSnapshot()}
+                onImportBackup={applySyncedVault}
+                onNotify={showToast}
+              />
+              <div className="glass rounded-2xl overflow-hidden no-print">
                 <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center bg-white/[0.03]">
                   <h2 className="text-lg font-bold text-white flex items-center gap-2.5">
                     <History className="text-blue-400" size={18} />

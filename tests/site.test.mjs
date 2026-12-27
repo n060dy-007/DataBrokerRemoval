@@ -24,6 +24,12 @@ import {
 } from '../src/utils/simulator.js';
 import { extractHostname, filterAndSortBrokers, parseTurnaroundHours } from '../src/utils/brokerFilters.js';
 import { computeComplianceBuckets, updateTimestampsForStatus } from '../src/utils/deadlines.js';
+import {
+  buildBackupJson,
+  buildTrackerCsv,
+  parseAndValidateBackupJson,
+  sanitizeCsvCell,
+} from '../src/utils/exportUtils.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
 import { UNIVERSAL_OPT_OUTS, UNIVERSAL_OPT_OUT_CATEGORIES } from '../src/data/universalOptOuts.js';
@@ -123,6 +129,31 @@ test('normalizeSettings accepts valid vault payload and rejects unknown keys/bad
   );
   assert.equal(normalizeSettings({ timestamps: { spokeo: { requestedAt: 'not-a-date' } } }).ok, false);
   assert.equal(normalizeSettings({ timestamps: { spokeo: { extra: '2026-10-01T00:00:00Z' } } }).ok, false);
+
+  assert.equal(
+    normalizeSettings({
+      customBrokers: [{ id: 'custom_abc1', name: 'My Broker', url: 'https://example.com/opt', email: 'p@example.com', category: 'P', note: 'hi' }],
+    }).ok,
+    true,
+  );
+  assert.equal(normalizeSettings({ customBrokers: [{ id: 'bad_id', name: 'X', url: 'https://example.com' }] }).ok, false);
+  assert.equal(
+    normalizeSettings({
+      customBrokers: [
+        { id: 'custom_dup', name: 'A', url: 'https://example.com' },
+        { id: 'custom_dup', name: 'B', url: 'https://example.org' },
+      ],
+    }).ok,
+    false,
+  );
+  assert.equal(normalizeSettings({ customBrokers: [{ id: 'custom_http', name: 'X', url: 'http://example.com' }] }).ok, false);
+  assert.equal(normalizeSettings({ customBrokers: [{ id: 'custom_x', name: 'X', url: 'https://example.com', extra: 1 }] }).ok, false);
+  const tooManyCustom = Array.from({ length: 51 }, (_, i) => ({
+    id: `custom_${i}`,
+    name: `Broker ${i}`,
+    url: 'https://example.com',
+  }));
+  assert.equal(normalizeSettings({ customBrokers: tooManyCustom }).ok, false);
 });
 
 test('all Pages route modules export expected HTTP handlers and reject disallowed methods', () => {
@@ -532,4 +563,41 @@ test('deadlines helpers update timestamps and bucket overdue/recheck brokers', (
   assert.deepEqual(buckets.overdueGdpr.map((x) => x.broker[0]), ['gdpr_late']);
   assert.deepEqual(buckets.recheck90.map((x) => x.broker[0]), ['rc90']);
   assert.deepEqual(buckets.recheck180.map((x) => x.broker[0]), ['rc180']);
+});
+
+test('exportUtils neutralizes CSV formulas and validates JSON backup imports', () => {
+  assert.equal(sanitizeCsvCell('=CMD|"/C calc"!A0'), `"'=CMD|""/C calc""!A0"`);
+  assert.equal(sanitizeCsvCell('+1-800'), `"'+1-800"`);
+  assert.equal(sanitizeCsvCell('@SUM(A1)'), `"'@SUM(A1)"`);
+  assert.equal(sanitizeCsvCell('\t=1'), `"'\t=1"`);
+  assert.equal(sanitizeCsvCell('Normal "Name"'), '"Normal ""Name"""');
+
+  const csv = buildTrackerCsv(
+    [['b1', '=Evil', 'P', 'h', 'https://example.com/opt', 'e', 'e', '24h', 'p@example.com', '+note', 'c']],
+    { b1: 'pending' },
+    { b1: '+note' },
+    { b1: { requestedAt: '2026-12-01T00:00:00.000Z' } },
+    { P: 'People Search' },
+  );
+  assert.ok(csv.startsWith('"ID","Name","Category"'));
+  assert.ok(csv.includes(`"'=Evil"`));
+  assert.ok(csv.includes(`"'+note"`));
+
+  const validJson = buildBackupJson({
+    progress: { b1: 'done' },
+    notes: { b1: 'confirmed' },
+    userInfo: { fullName: 'Ada Lovelace', aliases: 'Ada Byron' },
+    customBrokers: [{ id: 'custom_1', name: 'Local Dir', url: 'https://example.com/out', email: '', category: 'P', note: '' }],
+  });
+  const ok = parseAndValidateBackupJson(validJson);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.progress.b1, 'done');
+  assert.equal(ok.data.customBrokers.length, 1);
+
+  assert.equal(parseAndValidateBackupJson('{bad').ok, false);
+  assert.equal(parseAndValidateBackupJson('{"__proto__":{"polluted":true}}').ok, false);
+  assert.equal(
+    parseAndValidateBackupJson(JSON.stringify({ customBrokers: [{ id: 'custom_1', name: 'Bad', url: 'javascript:alert(1)' }] })).ok,
+    false,
+  );
 });

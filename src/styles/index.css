@@ -83,3 +83,27 @@ h1, h2, h3 {
 ::selection {
   background: rgba(37, 99, 235, 0.35);
 }
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  aside,
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+  .lg\:pl-20 {
+    padding-left: 0 !important;
+  }
+  .print-only {
+    display: block !important;
+    color: #000000 !important;
+  }
+}

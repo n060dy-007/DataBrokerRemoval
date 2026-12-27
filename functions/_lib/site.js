@@ -9,10 +9,14 @@ const MAX_ACTIVITY_ENTRIES = 100;
 const MAX_BROKER_ENTRIES = 1500;
 const MAX_PREFERENCE_ENTRIES = 50;
 const MAX_UNIVERSAL_ENTRIES = 50;
+const MAX_CUSTOM_BROKERS = 50;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CUSTOM_ID_RE = /^custom_[A-Za-z0-9_-]{1,48}$/;
+const EMAIL_RE = /^[^\s@?&<>'"]+@[^\s@?&<>'"]+\.[^\s@?&<>'"]+$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 const ALLOWED_PROGRESS_STATUSES = new Set(['notstarted', 'pending', 'done']);
 const ALLOWED_TIMESTAMP_FIELDS = ['requestedAt', 'completedAt'];
+const ALLOWED_CUSTOM_BROKER_FIELDS = ['id', 'name', 'url', 'email', 'category', 'note'];
 const ALLOWED_SETTINGS_KEYS = [
   'progress',
   'notes',
@@ -21,6 +25,7 @@ const ALLOWED_SETTINGS_KEYS = [
   'preferences',
   'universalOptOuts',
   'timestamps',
+  'customBrokers',
 ];
 const ALLOWED_USER_INFO_FIELDS = [
   'fullName',
@@ -180,6 +185,55 @@ export function normalizeSettings(raw) {
       timestamps[k] = cleaned;
     }
     out.timestamps = timestamps;
+  }
+  if (raw.customBrokers !== undefined) {
+    if (!Array.isArray(raw.customBrokers) || raw.customBrokers.length > MAX_CUSTOM_BROKERS) {
+      return { ok: false, error: 'invalid_custom_brokers' };
+    }
+    const seen = new Set();
+    const customBrokers = [];
+    for (const item of raw.customBrokers) {
+      if (!isPlainObject(item) || findUnknownKeys(item, ALLOWED_CUSTOM_BROKER_FIELDS).length > 0) {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      if (typeof item.id !== 'string' || !CUSTOM_ID_RE.test(item.id) || seen.has(item.id)) {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      seen.add(item.id);
+      if (typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120) {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      if (typeof item.url !== 'string' || item.url.length > 300) {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(item.url);
+      } catch {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      if (parsedUrl.protocol !== 'https:') {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      const email = item.email === undefined ? '' : item.email;
+      if (typeof email !== 'string' || (email !== '' && (email.length > 200 || !EMAIL_RE.test(email)))) {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      const category = item.category === undefined ? 'P' : item.category;
+      const note = item.note === undefined ? '' : item.note;
+      if (typeof category !== 'string' || category.length > 32 || typeof note !== 'string' || note.length > 500) {
+        return { ok: false, error: 'invalid_custom_brokers' };
+      }
+      customBrokers.push({
+        id: item.id,
+        name: item.name.trim(),
+        url: item.url,
+        email,
+        category: category || 'P',
+        note,
+      });
+    }
+    out.customBrokers = customBrokers;
   }
   return { ok: true, settings: out };
 }
