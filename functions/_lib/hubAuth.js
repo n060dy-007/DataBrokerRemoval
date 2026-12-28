@@ -1,5 +1,7 @@
 // GENERATED from login-profile-hub/packages/pages-auth/hubAuth.js. Do not edit here; edit the hub copy and run: npm run sites:sync-auth
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
+const MAX_SESSION_ABS_MS = 30 * 24 * 60 * 60 * 1000;
+const JWKS_MIN_REFRESH_INTERVAL_MS = 30 * 1000;
 const FLOW_TTL_SECONDS = 600;
 const LOGIN_RL_LIMIT = 30;
 const LOGIN_RL_WINDOW_SEC = 15 * 60;
@@ -12,18 +14,21 @@ const SESSION_ENVELOPE_VERSION = 'v1';
 const CSRF_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DEFAULT_SCOPES = 'openid profile email groups sites offline_access';
-const MFA_AMR_VALUES = new Set([
-  'mfa',
+const PRIMARY_FACTOR_AMR = new Set(['pwd', 'google', 'cf_access', 'email_otp', 'kba']);
+const POSSESSION_FACTOR_AMR = new Set([
+  'otp',
+  'totp',
   'hwk',
   'swk',
-  'otp',
-  'fpt',
-  'pin',
-  'sc',
+  'webauthn',
+  'passkey',
   'sms',
   'tel',
   'pop',
+  'sc',
 ]);
+const UV_FACTOR_AMR = new Set(['uv', 'fpt', 'pin', 'user']);
+const CRYPTO_HW_AMR = new Set(['hwk', 'webauthn', 'passkey', 'sc']);
 const REJECTED_UPSTREAM_CTS = [
   'text/html',
   'application/xhtml',
@@ -373,10 +378,30 @@ export function getClientIp(request) {
   return (request.headers.get('CF-Connecting-IP') || '').trim().slice(0, 64) || 'unknown';
 }
 
+export function normalizeRateLimitIp(ip) {
+  const cleaned = String(ip || '').trim().toLowerCase();
+  if (!cleaned || cleaned === 'unknown' || !cleaned.includes(':')) return cleaned;
+  const withoutZone = cleaned.split('%')[0] || cleaned;
+  const halves = withoutZone.split('::');
+  if (halves.length > 2) return withoutZone;
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 && missing >= 0) {
+    const expanded = [...left, ...new Array(missing).fill('0'), ...right];
+    return `${expanded.slice(0, 4).map((g) => g.padStart(4, '0')).join(':')}::/64`;
+  }
+  if (left.length === 8) {
+    return `${left.slice(0, 4).map((g) => g.padStart(4, '0')).join(':')}::/64`;
+  }
+  return withoutZone;
+}
+
 export async function checkKvRateLimit(kv, keyPrefix, identifier, limit, windowSec, nowMs = Date.now()) {
   if (!kv) return { allowed: true, retryAfter: 0 };
   const bucket = Math.floor(nowMs / (windowSec * 1000));
-  const idHash = (await sha256Hex(identifier)).slice(0, 24);
+  const normalizedId = normalizeRateLimitIp(identifier);
+  const idHash = (await sha256Hex(normalizedId)).slice(0, 24);
   const key = `${keyPrefix}:${idHash}:${bucket}`;
   const raw = await kv.get(key).catch(() => null);
   const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
@@ -441,8 +466,8 @@ function hasValidSessionEncKey(env) {
   return Boolean(parseSessionKeyBytes(env?.SESSION_ENC_KEY));
 }
 
-async function getSessionCryptoKey(env) {
-  const raw = String(env?.SESSION_ENC_KEY || '').trim();
+async function getSessionCryptoKeyForRaw(rawKey) {
+  const raw = String(rawKey || '').trim();
   const keyBytes = parseSessionKeyBytes(raw);
   if (!keyBytes) return null;
   const cacheId = await sha256Hex(raw);
@@ -458,6 +483,10 @@ async function getSessionCryptoKey(env) {
   if (sessionKeyCache.size > 8) sessionKeyCache.clear();
   sessionKeyCache.set(cacheId, key);
   return key;
+}
+
+async function getSessionCryptoKey(env) {
+  return getSessionCryptoKeyForRaw(env?.SESSION_ENC_KEY);
 }
 
 async function sealSession(env, kvKey, obj) {
@@ -476,22 +505,32 @@ async function openSession(env, kvKey, raw) {
   if (typeof raw !== 'string') return null;
   const parts = raw.split('.');
   if (parts.length !== 3 || parts[0] !== SESSION_ENVELOPE_VERSION) return null;
-  const key = await getSessionCryptoKey(env);
-  if (!key) return null;
+  let iv;
+  let ct;
   try {
-    const iv = base64UrlToBytes(parts[1]);
+    iv = base64UrlToBytes(parts[1]);
     if (iv.byteLength !== 12) return null;
-    const ct = base64UrlToBytes(parts[2]);
-    const pt = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv, additionalData: enc.encode(kvKey) },
-      key,
-      ct,
-    );
-    const parsed = JSON.parse(dec.decode(new Uint8Array(pt)));
-    return isPlainObject(parsed) ? parsed : null;
+    ct = base64UrlToBytes(parts[2]);
   } catch (err) {
     return err ? null : null;
   }
+  const keyRaws = [env?.SESSION_ENC_KEY, env?.SESSION_ENC_KEY_SECONDARY];
+  for (let i = 0; i < keyRaws.length; i += 1) {
+    const key = await getSessionCryptoKeyForRaw(keyRaws[i]);
+    if (!key) continue;
+    try {
+      const pt = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: enc.encode(kvKey) },
+        key,
+        ct,
+      );
+      const parsed = JSON.parse(dec.decode(new Uint8Array(pt)));
+      if (isPlainObject(parsed)) return parsed;
+    } catch (err) {
+      if (err) continue;
+    }
+  }
+  return null;
 }
 
 async function fetchJwksKeys(issuer, opts = {}) {
@@ -500,11 +539,13 @@ async function fetchJwksKeys(issuer, opts = {}) {
   }
   const nowMs = opts.nowMs || Date.now();
   const useCache = !opts.fetchImpl || opts.fetchImpl === fetch;
-  if (useCache) {
-    const cached = jwksCache.get(issuer);
-    if (cached && cached.expiresAt > nowMs) {
+  const cached = useCache ? jwksCache.get(issuer) : null;
+  if (opts.forceRefresh) {
+    if (cached && cached.lastRefreshAt && nowMs - cached.lastRefreshAt < JWKS_MIN_REFRESH_INTERVAL_MS) {
       return cached.keys;
     }
+  } else if (cached && cached.expiresAt > nowMs) {
+    return cached.keys;
   }
   const res = await safeHubFetch(`${issuer}/oauth2/jwks`, {
     isDev: Boolean(opts.isDev),
@@ -517,7 +558,7 @@ async function fetchJwksKeys(issuer, opts = {}) {
   const data = await readBoundedJson(res, 64 * 1024);
   const keys = Array.isArray(data?.keys) ? data.keys : [];
   if (useCache && keys.length > 0) {
-    jwksCache.set(issuer, { keys, expiresAt: nowMs + 5 * 60 * 1000 });
+    jwksCache.set(issuer, { keys, expiresAt: nowMs + 5 * 60 * 1000, lastRefreshAt: nowMs });
   }
   return keys;
 }
@@ -554,14 +595,24 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
     return { ok: false, error: err ? 'jwks_unavailable' : 'jwks_unavailable' };
   }
 
-  const candidates = keys.filter(
-    (k) =>
-      k &&
-      k.kty === 'RSA' &&
-      k.n &&
-      k.e &&
-      (!header.kid || !k.kid || k.kid === header.kid),
-  );
+  const filterKeys = (list) =>
+    list.filter(
+      (k) =>
+        k &&
+        k.kty === 'RSA' &&
+        k.n &&
+        k.e &&
+        (!header.kid || !k.kid || k.kid === header.kid),
+    );
+  let candidates = filterKeys(keys);
+  if (candidates.length === 0 && header.kid && !Array.isArray(opts.jwksKeys)) {
+    try {
+      keys = await fetchJwksKeys(expected.issuer, { ...opts, forceRefresh: true });
+      candidates = filterKeys(keys);
+    } catch (err) {
+      return { ok: false, error: err ? 'jwks_unavailable' : 'jwks_unavailable' };
+    }
+  }
   if (candidates.length === 0) return { ok: false, error: 'signing_key_not_found' };
 
   const signedBytes = enc.encode(`${parts[0]}.${parts[1]}`);
@@ -594,7 +645,13 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
   if (payload.iss !== expected.issuer || !audOk) {
     return { ok: false, error: 'issuer_or_aud_mismatch' };
   }
-  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp + 60 < nowSec) {
+  if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== expected.clientId) {
+    return { ok: false, error: 'azp_mismatch' };
+  }
+  if (typeof payload.nbf === 'number' && Number.isFinite(payload.nbf) && payload.nbf - 10 > nowSec) {
+    return { ok: false, error: 'token_not_yet_valid' };
+  }
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp + 10 < nowSec) {
     return { ok: false, error: 'token_expired' };
   }
   if (payload.sub !== expected.sub) {
@@ -602,6 +659,15 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
   }
   if (typeof payload.nonce !== 'string' || !(await safeEqual(payload.nonce, expected.nonce))) {
     return { ok: false, error: 'nonce_mismatch' };
+  }
+  if (typeof payload.at_hash === 'string' && expected.accessToken) {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', enc.encode(expected.accessToken)),
+    );
+    const expectedAtHash = bytesToBase64Url(digest.subarray(0, 16));
+    if (!(await safeEqual(payload.at_hash, expectedAtHash))) {
+      return { ok: false, error: 'at_hash_mismatch' };
+    }
   }
   return { ok: true, payload };
 }
@@ -616,7 +682,27 @@ function anonymousDecision(reason = 'unauthenticated') {
 }
 
 function hasMfaAmr(amr) {
-  return Array.isArray(amr) && amr.some((m) => MFA_AMR_VALUES.has(String(m).toLowerCase()));
+  if (!Array.isArray(amr) || amr.length === 0) return false;
+  const set = new Set(amr.map((v) => String(v).toLowerCase()));
+  if (set.has('mfa')) return true;
+
+  let hasCryptoHw = false;
+  let hasUv = false;
+  let hasPrimary = false;
+  let hasPossession = false;
+  let hasBiometricUv = false;
+
+  for (const val of set) {
+    if (CRYPTO_HW_AMR.has(val)) hasCryptoHw = true;
+    if (UV_FACTOR_AMR.has(val)) hasUv = true;
+    if (PRIMARY_FACTOR_AMR.has(val)) hasPrimary = true;
+    if (POSSESSION_FACTOR_AMR.has(val)) hasPossession = true;
+    if (val === 'uv' || val === 'fpt' || val === 'pin') hasBiometricUv = true;
+  }
+
+  if (hasCryptoHw && hasUv) return true;
+  const categories = (hasPrimary ? 1 : 0) + (hasPossession ? 1 : 0) + (hasBiometricUv ? 1 : 0);
+  return categories >= 2;
 }
 
 function sanitizeDecisionForClient(decision, issuerOrigin) {
@@ -1032,6 +1118,10 @@ export function createHubAuth(site) {
     }
 
     const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    const issParam = reqUrl.searchParams.get('iss');
+    if (issParam && issuer && issParam !== issuer) {
+      return redirectResponse(request, 303, '/?auth_error=invalid_issuer', [clearFlow]);
+    }
     const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
     const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
     if (!issuer || !clientId || !clientSecret || !env.SESSION || !hasValidSessionEncKey(env)) {
@@ -1084,6 +1174,7 @@ export function createHubAuth(site) {
         clientId,
         sub: decision.user.id,
         nonce: String(flow.nonce || ''),
+        accessToken: tokens.access_token,
       },
       { isDev, fetchImpl: opts.fetchImpl, jwksKeys: opts.jwksKeys, nowMs: opts.nowMs },
     );
@@ -1092,13 +1183,20 @@ export function createHubAuth(site) {
       return redirectResponse(request, 303, '/?auth_error=invalid_id_token', [clearFlow]);
     }
 
+    const priorSessionToken = parseCookieValue(request.headers.get('Cookie'), names.session);
+    if (priorSessionToken) {
+      await deleteKv(env.SESSION, `hub:sess:${await sha256Hex(priorSessionToken)}`);
+    }
+
+    const nowIso = new Date(opts.nowMs || Date.now()).toISOString();
     const sessionToken = randomBase64Url(32);
     const csrfToken = randomBase64Url(32);
     const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
     const sealed = await sealSession(env, kvKey, {
       accessToken: tokens.access_token,
       refreshToken: typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined,
-      createdAt: new Date(opts.nowMs || Date.now()).toISOString(),
+      createdAt: nowIso,
+      loginAt: nowIso,
     });
     await env.SESSION.put(kvKey, sealed, { expirationTtl: SESSION_TTL_SECONDS });
 
@@ -1153,6 +1251,14 @@ export function createHubAuth(site) {
       return { decision: anonymousDecision('session_corrupt'), via: 'none', accessToken: null, clearCookie: true };
     }
 
+    const nowMs = opts.nowMs || Date.now();
+    const loginAtIso = typeof stored.loginAt === 'string' ? stored.loginAt : stored.createdAt;
+    const loginAtMs = Date.parse(loginAtIso);
+    if (Number.isFinite(loginAtMs) && nowMs - loginAtMs > MAX_SESSION_ABS_MS) {
+      await deleteKv(env.SESSION, kvKey);
+      return { decision: anonymous('session_expired'), via: 'none', accessToken: null, clearCookie: true };
+    }
+
     let decision = await verifyAccessToken(env, stored.accessToken, ip, {
       isDev,
       fetchImpl: opts.fetchImpl,
@@ -1188,7 +1294,8 @@ export function createHubAuth(site) {
                 typeof refreshed.refresh_token === 'string'
                   ? refreshed.refresh_token
                   : stored.refreshToken,
-              createdAt: new Date(opts.nowMs || Date.now()).toISOString(),
+              createdAt: new Date(nowMs).toISOString(),
+              loginAt: loginAtIso,
             });
             await env.SESSION.put(kvKey, sealed, { expirationTtl: SESSION_TTL_SECONDS });
             decision = await verifyAccessToken(env, refreshed.access_token, ip, {
@@ -1286,15 +1393,35 @@ export function createHubAuth(site) {
       return jsonResponse(request, { ok: false, error: csrfCheck.error }, 403);
     }
 
+    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
     if (env.SESSION) {
       const sessionToken = parseCookieValue(request.headers.get('Cookie'), names.session);
       if (sessionToken) {
-        await deleteKv(env.SESSION, `hub:sess:${await sha256Hex(sessionToken)}`);
+        const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
+        const raw = await env.SESSION.get(kvKey).catch(() => null);
+        const stored = raw ? await openSession(env, kvKey, raw) : null;
+        const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
+        const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
+        if (stored?.refreshToken && issuer && clientId && clientSecret) {
+          await safeHubFetch(`${issuer}/oauth2/revoke`, {
+            method: 'POST',
+            isDev,
+            fetchImpl: opts.fetchImpl,
+            timeoutMs: 3000,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              token: stored.refreshToken,
+              token_type_hint: 'refresh_token',
+              client_id: clientId,
+              client_secret: clientSecret,
+            }),
+          }).catch(() => undefined);
+        }
+        await deleteKv(env.SESSION, kvKey);
       }
     }
 
     const origin = new URL(request.url).origin;
-    const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
     const logoutUrl = issuer
       ? `${issuer}/oauth2/logout?post_logout_redirect_uri=${encodeURIComponent(`${origin}/?logged_out=1`)}`
       : '/?logged_out=1';

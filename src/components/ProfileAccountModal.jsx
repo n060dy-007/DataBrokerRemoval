@@ -125,7 +125,7 @@ export default function ProfileAccountModal({
               <div className="flex flex-wrap gap-3">
                 <a
                   href={loginUrl}
-                  className="px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 transition-colors"
+                  className="signin-btn px-5 py-3 bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-widest inline-flex items-center gap-2 transition-colors"
                 >
                   <LogIn size={15} />
                   <span>Sign In with Profile Hub</span>

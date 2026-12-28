@@ -35,7 +35,7 @@ h1, h2, h3 {
 
 ::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
+  border-radius: 0;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -73,7 +73,7 @@ h1, h2, h3 {
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
+  border-radius: 0;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
@@ -106,4 +106,14 @@ h1, h2, h3 {
     display: block !important;
     color: #000000 !important;
   }
+}
+
+*,
+*::before,
+*::after {
+  border-radius: 0 !important;
+}
+
+.signin-btn {
+  border-radius: 10px !important;
 }

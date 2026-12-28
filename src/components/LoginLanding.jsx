@@ -65,11 +65,11 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
     : '';
 
   return (
-    <main className="min-h-screen bg-[#060606] text-slate-100 font-sans flex items-center justify-center p-6 md:p-10">
+    <main className="min-h-[100dvh] bg-[#060606] text-slate-100 font-sans flex items-center justify-center p-6 md:p-10">
       <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         <section className="lg:col-span-7 space-y-6">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-blue-600 flex-center shrink-0">
+            <div className="w-11 h-11 rounded-none bg-blue-600 flex-center shrink-0">
               <Shield className="text-white" size={22} />
             </div>
             <div>
@@ -93,7 +93,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
             {OFFERINGS.map((item) => (
               <div
                 key={item.title}
-                className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5"
+                className="p-4 rounded-none bg-white/[0.03] border border-white/10 space-y-1.5"
               >
                 <div className="flex items-center gap-2 text-xs font-semibold text-white">
                   <item.icon size={14} className="text-blue-400 shrink-0" />
@@ -115,7 +115,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
           </div>
         </section>
 
-        <section className="lg:col-span-5 glass w-full rounded-2xl border border-white/10 p-8 space-y-6">
+        <section className="lg:col-span-5 glass w-full rounded-none border border-white/10 p-8 space-y-6 text-center">
           <div className="space-y-1.5">
             <h2 className="text-xl font-bold tracking-tight text-white">Sign in to continue</h2>
             <p className="text-xs text-slate-400 leading-relaxed">
@@ -126,7 +126,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
           {loggedOut && !errorMessage && (
             <div
               role="status"
-              className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs font-medium"
+              className="p-3.5 rounded-none border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs font-medium"
             >
               You have been signed out and local session data was cleared.
             </div>
@@ -135,7 +135,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
           {errorMessage && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs font-medium"
+              className="p-3.5 rounded-none border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs font-medium"
             >
               {errorMessage}
             </div>
@@ -144,7 +144,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
           {isUnconfigured ? (
             <div
               role="alert"
-              className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs font-medium"
+              className="p-3.5 rounded-none border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs font-medium"
             >
               Profile Hub authentication is not configured for this environment. Access is disabled.
             </div>
@@ -152,7 +152,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
             <div className="space-y-3">
               <a
                 href={loginUrl}
-                className="w-full px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                className="signin-btn w-full px-5 py-3 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <LogIn size={16} />
                 <span>Sign In with Profile Hub</span>
@@ -161,7 +161,7 @@ export default function LoginLanding({ hubAuth, authError, loggedOut }) {
                 href={registerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                className="w-full px-5 py-3 rounded-none bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <KeyRound size={15} />
                 <span>Create Account</span>
