@@ -34,3 +34,5 @@ dist/
 .dev.vars
 .dev.vars.*
 .wrangler/
+.cloudflare/
+workers/*/node_modules/

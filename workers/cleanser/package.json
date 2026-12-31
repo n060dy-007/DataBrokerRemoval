@@ -1,0 +1,17 @@
+{
+  "name": "d4t4-cleanser",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "cf build",
+    "deploy": "cf deploy"
+  },
+  "dependencies": {
+    "postal-mime": "^2.7.0"
+  },
+  "devDependencies": {
+    "cf": "^1.4.0"
+  }
+}
