@@ -11,7 +11,9 @@ import ExportCenter from './components/ExportCenter';
 import ExposureAnalytics from './components/ExposureAnalytics';
 import LoginLanding from './components/LoginLanding';
 import ProfileAccountModal from './components/ProfileAccountModal';
+import VerificationDrawer from './components/VerificationDrawer';
 import { fetchBrokers } from './lib/brokersClient';
+import { dispatchVerifiedRemoval, fetchCleansingRuns } from './lib/cleansingClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
 import { fetchSiteAccess } from './lib/sitesClient';
 import {
@@ -104,6 +106,10 @@ const App = () => {
   const [authError, setAuthError] = useState('');
   const [loggedOutNotice, setLoggedOutNotice] = useState(false);
   const [siteAccess, setSiteAccess] = useState(null);
+  const [cleansingRequestsByBroker, setCleansingRequestsByBroker] = useState({});
+  const [activeReceiptRequest, setActiveReceiptRequest] = useState(null);
+  const [dispatchingVerified, setDispatchingVerified] = useState(false);
+  const [confirmVerifiedSend, setConfirmVerifiedSend] = useState(false);
 
   const [brokers, setBrokers] = useState([]);
   const [categories, setCategories] = useState({});
@@ -187,6 +193,10 @@ const App = () => {
       setAuthModalOpen(false);
       setSelectedIds(new Set());
       setSiteAccess(null);
+      setCleansingRequestsByBroker({});
+      setActiveReceiptRequest(null);
+      setDispatchingVerified(false);
+      setConfirmVerifiedSend(false);
       return undefined;
     }
 
@@ -197,6 +207,17 @@ const App = () => {
     fetchSiteAccess().then((res) => {
       if (!mounted) return;
       if (res.ok) setSiteAccess(res);
+    });
+
+    fetchCleansingRuns().then((res) => {
+      if (!mounted || !res.ok) return;
+      const byBroker = {};
+      for (const req of res.requests) {
+        if (req?.broker_id && !byBroker[req.broker_id]) {
+          byBroker[req.broker_id] = req;
+        }
+      }
+      setCleansingRequestsByBroker(byBroker);
     });
 
     fetchBrokers().then((res) => {
@@ -478,15 +499,88 @@ const App = () => {
     showToast(`Updated ${network.count} brokers in ${network.name} to ${label}.`, 'success');
   }, [showToast]);
 
+  const refreshCleansingRuns = useCallback(async () => {
+    const res = await fetchCleansingRuns();
+    if (!res.ok) return;
+    const byBroker = {};
+    for (const req of res.requests) {
+      if (req?.broker_id && !byBroker[req.broker_id]) {
+        byBroker[req.broker_id] = req;
+      }
+    }
+    setCleansingRequestsByBroker(byBroker);
+    setActiveReceiptRequest((prev) => (prev?.broker_id ? (byBroker[prev.broker_id] || prev) : prev));
+  }, []);
+
+  const closeReceiptDrawer = useCallback(() => {
+    setActiveReceiptRequest(null);
+  }, []);
+
   const handleSimulate = (broker) => {
+    setConfirmVerifiedSend(false);
     setSelectedBroker(broker);
     setShowSimulator(true);
   };
 
   const handleEscalate = (broker) => {
+    setConfirmVerifiedSend(false);
     setTemplateFramework('escalation');
     setSelectedBroker(broker);
     setShowSimulator(true);
+  };
+
+  const handleSendVerifiedRequest = async (broker, template) => {
+    if (!broker || !template) return;
+    if (!userData.fullName || !userData.email) {
+      showToast('Add your full name and email in Your Profile first.', 'error');
+      setConfirmVerifiedSend(false);
+      setShowSimulator(false);
+      setCurrentView('profile');
+      return;
+    }
+    if (!confirmVerifiedSend) {
+      setConfirmVerifiedSend(true);
+      return;
+    }
+
+    setConfirmVerifiedSend(false);
+    setDispatchingVerified(true);
+    const res = await dispatchVerifiedRemoval(
+      {
+        items: [{
+          brokerId: broker[0],
+          brokerName: broker[1],
+          to: template.to,
+          subject: template.subject,
+          text: template.body,
+        }],
+        templateFramework,
+      },
+      hubAuth?.csrfToken || '',
+    );
+    setDispatchingVerified(false);
+
+    if (!res.ok) {
+      const skippedReason = res.skipped?.[0]?.reason;
+      if (skippedReason === 'cooldown_active') {
+        showToast('A verified request was already sent to this broker within the last 30 days.', 'info');
+      } else {
+        showToast(`Could not send verified request (${res.error}).`, 'error');
+      }
+      return;
+    }
+
+    await refreshCleansingRuns();
+    if (res.data.dispatchedCount > 0) {
+      handleStatusChange(broker[0], 'pending');
+      addLog(broker[1], 'Verified Request Sent', `Dispatched via d4t4.win (${templateFramework.toUpperCase()})`);
+      showToast(`Verified deletion request sent to ${broker[1]}. Replies will appear in Receipts.`, 'success');
+    } else if (res.data.failedCount > 0) {
+      addLog(broker[1], 'Verified Send Blocked', 'Delivery failed; switched to manual review');
+      showToast('Delivery failed. The request is flagged Blocked / Manual for follow-up.', 'error');
+    } else if (res.data.skipped?.length > 0) {
+      showToast(`Skipped (${res.data.skipped[0].reason}).`, 'info');
+    }
   };
 
   const handleGmailDraft = async (broker) => {
@@ -1358,11 +1452,13 @@ const App = () => {
                     note={notes[broker[0]]}
                     network={brokerNetworkMap[broker[0]]}
                     health={catalogHealth?.byBrokerId?.[broker[0]] || null}
+                    requestRecord={cleansingRequestsByBroker[broker[0]] || null}
                     timestampEntry={timestamps[broker[0]]}
                     selected={selectedIds.has(broker[0])}
                     onToggleSelect={toggleSelectBroker}
                     onSimulate={handleSimulate}
                     onEscalate={handleEscalate}
+                    onOpenReceipts={setActiveReceiptRequest}
                     onStatusChange={handleStatusChange}
                     onCascadeStatus={handleCascadeStatus}
                     onNoteChange={handleNoteChange}
@@ -1703,7 +1799,10 @@ const App = () => {
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center p-4 md:p-8 bg-black/85"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowSimulator(false);
+            if (e.target === e.currentTarget) {
+              setConfirmVerifiedSend(false);
+              setShowSimulator(false);
+            }
           }}
         >
           <section
@@ -1726,7 +1825,10 @@ const App = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowSimulator(false)}
+                onClick={() => {
+                  setConfirmVerifiedSend(false);
+                  setShowSimulator(false);
+                }}
                 aria-label="Close draft dialog"
                 className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 text-slate-400 hover:text-white transition-colors flex-center shrink-0"
               >
@@ -1828,7 +1930,24 @@ const App = () => {
                   </div>
                 </div>
 
-                <div className="p-5 bg-black/40 border-t border-white/10 flex flex-col sm:flex-row gap-3 shrink-0">
+                <div className="p-5 bg-black/40 border-t border-white/10 flex flex-col sm:flex-row flex-wrap gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSendVerifiedRequest(selectedBroker, currentTemplate)}
+                    disabled={dispatchingVerified}
+                    className={`flex-1 min-w-[180px] py-3 border text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50 ${
+                      confirmVerifiedSend
+                        ? 'bg-amber-500/25 border-amber-400/60 text-amber-100 hover:bg-amber-500/35'
+                        : 'bg-cyan-500/15 border-cyan-500/35 hover:bg-cyan-500/25 text-cyan-200'
+                    }`}
+                  >
+                    <ShieldCheck size={15} />
+                    {dispatchingVerified
+                      ? 'Sending...'
+                      : confirmVerifiedSend
+                        ? 'Click Again to Confirm Send'
+                        : 'Send Verified Request'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleGmailDraft(selectedBroker)}
@@ -1872,6 +1991,15 @@ const App = () => {
         onGetVaultSnapshot={getVaultSnapshot}
         onApplySyncedVault={applySyncedVault}
         onBeforeSignOut={handleBeforeSignOut}
+      />
+
+      <VerificationDrawer
+        open={Boolean(activeReceiptRequest)}
+        requestRecord={activeReceiptRequest}
+        csrfToken={hubAuth?.csrfToken || ''}
+        onClose={closeReceiptDrawer}
+        onReviewed={refreshCleansingRuns}
+        onNotify={showToast}
       />
     </div>
   );

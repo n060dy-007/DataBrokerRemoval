@@ -12,7 +12,11 @@ import * as siteAccessRoute from '../functions/api/sites/access.js';
 import * as crmStatusRoute from '../functions/api/crm/status.js';
 import * as crmIntakeRoute from '../functions/api/crm/intake.js';
 import * as crmSyncRoute from '../functions/api/crm/sync.js';
+import * as cleansingRunsRoute from '../functions/api/cleansing/runs.js';
+import * as cleansingReceiptsRoute from '../functions/api/cleansing/receipts.js';
+import * as cleansingHealthRoute from '../functions/api/cleansing/health.js';
 import * as apiCatchAllRoute from '../functions/api/[[path]].js';
+import { callCleanser, signInternalCleanserPayload } from '../functions/_lib/cleanserClient.js';
 import { sendCrmEvent, signD4t4CrmPayload } from '../functions/_lib/crmClient.js';
 import {
   dispatchHubSiteEmail,
@@ -916,4 +920,234 @@ test('catalogHealth covers every broker row with zero invalid MX domains', () =>
       assert.fail(`unexpected invalid MX for ${row[0]}`);
     }
   }
+});
+
+test('cleanserClient signs internal HMAC payloads and /api/cleansing/* routes enforce auth, CSRF, methods, and 2-step dispatch', async () => {
+  const secret = 'test_cleanser_internal_secret_32_bytes_min';
+  const sig = await signInternalCleanserPayload(secret, 1798730000, 'GET:/internal/health');
+  assert.match(sig, /^t=1798730000,v1=[0-9a-f]{64}$/);
+
+  const unconfigured = await callCleanser({}, { method: 'GET', path: '/internal/health' });
+  assert.equal(unconfigured.ok, false);
+  assert.equal(unconfigured.status, 503);
+  assert.equal(unconfigured.error, 'cleanser_unconfigured');
+
+  const cleanserCalls = [];
+  const hubEmails = [];
+  const env = {
+    CLEANSER_INTERNAL_SECRET: secret,
+    AUTH_HUB_ISSUER: 'https://auth.aisecurity.win',
+    AUTH_HUB_SITE_SLUG: 'd4t4',
+    AUTH_HUB_CLIENT_ID: 'site_d4t4',
+    AUTH_HUB_CLIENT_SECRET: 'secret',
+    SESSION: {
+      async get() { return null; },
+      async put() {},
+      async delete() {},
+    },
+    CLEANSER: {
+      async fetch(url, init) {
+        const parsedUrl = new URL(url);
+        const body = init.body ? JSON.parse(init.body) : null;
+        cleanserCalls.push({
+          method: init.method,
+          path: parsedUrl.pathname + parsedUrl.search,
+          authHeader: init.headers['X-D4T4-Internal-Auth'],
+          body,
+        });
+        if (parsedUrl.pathname === '/internal/dispatch/prepare') {
+          return new Response(JSON.stringify({
+            ok: true,
+            runId: 'run_1',
+            templateFramework: body.templateFramework,
+            items: [{
+              requestId: 'req_1',
+              brokerId: body.items[0].brokerId,
+              brokerName: body.items[0].brokerName,
+              to: body.items[0].to,
+              subject: body.items[0].subject,
+              text: body.items[0].text,
+              replyTo: 'removals+aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbb@d4t4.win',
+            }],
+            skipped: [],
+          }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (parsedUrl.pathname === '/internal/dispatch/finalize') {
+          return new Response(JSON.stringify({
+            ok: true,
+            runId: body.runId,
+            status: 'active',
+            dispatchedCount: 1,
+            failedCount: 0,
+            updated: [{ requestId: 'req_1', brokerId: 'spokeo', state: 'pending_statutory' }],
+            crmSynced: true,
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (parsedUrl.pathname === '/internal/runs') {
+          return new Response(JSON.stringify({
+            ok: true,
+            runs: [{ id: 'run_1', status: 'active' }],
+            requests: [{ id: 'req_1', broker_id: 'spokeo', state: 'pending_statutory' }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (parsedUrl.pathname === '/internal/receipts' && init.method === 'GET') {
+          return new Response(JSON.stringify({
+            ok: true,
+            receipts: [{ id: 'rcpt_1', classification: 'verified_removed' }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (parsedUrl.pathname === '/internal/receipts/review') {
+          return new Response(JSON.stringify({
+            ok: true,
+            requestId: body.requestId,
+            state: 'verified_removed',
+            receiptId: 'rcpt_2',
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (parsedUrl.pathname === '/internal/health') {
+          return new Response(JSON.stringify({
+            ok: true,
+            catalogHealth: { total: 739, verifiedLive: 417 },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: false, error: 'not_found' }), { status: 404 });
+      },
+    },
+    AUTH_HUB: {
+      async verifyRequest({ cfAccessJwt }) {
+        if (cfAccessJwt === 'zt_clean') {
+          return {
+            authenticated: true,
+            principalType: 'user',
+            user: { id: 'usr_clean', email: 'u@example.com', emailVerified: true, isAdmin: false },
+            groups: [],
+            amr: ['pwd', 'otp'],
+          };
+        }
+        return { authenticated: false, principalType: 'anonymous', groups: [] };
+      },
+      async sendSiteEmail(payload) {
+        hubEmails.push(payload);
+        return { ok: true, siteSlug: payload.siteSlug, from: payload.fromAddress };
+      },
+    },
+  };
+
+  // Disallowed HTTP methods return 405
+  assert.equal(cleansingRunsRoute.onRequest({ request: new Request('https://d4t4.win/api/cleansing/runs', { method: 'DELETE' }), env }).status, 405);
+  assert.equal(cleansingReceiptsRoute.onRequest({ request: new Request('https://d4t4.win/api/cleansing/receipts', { method: 'PUT' }), env }).status, 405);
+  assert.equal(cleansingHealthRoute.onRequest({ request: new Request('https://d4t4.win/api/cleansing/health', { method: 'POST' }), env }).status, 405);
+
+  // Unauthenticated requests fail closed with 401
+  assert.equal((await cleansingRunsRoute.handleGetCleansingRuns(new Request('https://d4t4.win/api/cleansing/runs'), env)).status, 401);
+  assert.equal((await cleansingRunsRoute.handlePostCleansingRuns(new Request('https://d4t4.win/api/cleansing/runs', { method: 'POST' }), env)).status, 401);
+  assert.equal((await cleansingReceiptsRoute.handleGetCleansingReceipts(new Request('https://d4t4.win/api/cleansing/receipts'), env)).status, 401);
+  assert.equal((await cleansingReceiptsRoute.handlePostCleansingReceiptReview(new Request('https://d4t4.win/api/cleansing/receipts', { method: 'POST' }), env)).status, 401);
+  assert.equal((await cleansingHealthRoute.handleGetCleansingHealth(new Request('https://d4t4.win/api/cleansing/health'), env)).status, 401);
+
+  // Missing CSRF on POST fails closed with 403
+  const runsNoCsrf = await cleansingRunsRoute.handlePostCleansingRuns(
+    new Request('https://d4t4.win/api/cleansing/runs', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_clean',
+        Origin: 'https://d4t4.win',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ items: [{ brokerId: 'spokeo', brokerName: 'Spokeo', to: 'p@example.com', subject: 'Del', text: 'Please delete.' }] }),
+    }),
+    env,
+  );
+  assert.equal(runsNoCsrf.status, 403);
+
+  const reviewNoCsrf = await cleansingReceiptsRoute.handlePostCleansingReceiptReview(
+    new Request('https://d4t4.win/api/cleansing/receipts', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_clean',
+        Origin: 'https://d4t4.win',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ requestId: 'req_1', decision: 'approve_removed' }),
+    }),
+    env,
+  );
+  assert.equal(reviewNoCsrf.status, 403);
+
+  // Happy path: 2-step prepare -> Hub sendSiteEmail -> finalize
+  const csrfToken = 'c'.repeat(40);
+  const dispatchRes = await cleansingRunsRoute.handlePostCleansingRuns(
+    new Request('https://d4t4.win/api/cleansing/runs', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_clean',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrfToken}`,
+        'X-CSRF-Token': csrfToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        templateFramework: 'ccpa',
+        items: [{ brokerId: 'spokeo', brokerName: 'Spokeo', to: 'privacy@example.com', subject: 'CCPA Deletion', text: 'Please delete my data.' }],
+      }),
+    }),
+    env,
+  );
+  assert.equal(dispatchRes.status, 201);
+  const dispatchBody = await dispatchRes.json();
+  assert.equal(dispatchBody.ok, true);
+  assert.equal(dispatchBody.dispatchedCount, 1);
+  assert.equal(dispatchBody.crmSynced, true);
+  assert.equal(hubEmails.length, 1);
+  assert.equal(hubEmails[0].replyTo, 'removals+aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbb@d4t4.win');
+  assert.equal(cleanserCalls[0].path, '/internal/dispatch/prepare');
+  assert.equal(cleanserCalls[1].path, '/internal/dispatch/finalize');
+  assert.equal(cleanserCalls[1].body.results[0].ok, true);
+  assert.match(cleanserCalls[0].authHeader, /^t=\d+,v1=[0-9a-f]{64}$/);
+
+  // Authenticated GET endpoints return private, no-store
+  const runsGet = await cleansingRunsRoute.handleGetCleansingRuns(
+    new Request('https://d4t4.win/api/cleansing/runs', {
+      headers: { 'Cf-Access-Jwt-Assertion': 'zt_clean' },
+    }),
+    env,
+  );
+  assert.equal(runsGet.status, 200);
+  assert.equal(runsGet.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal((await runsGet.json()).requests.length, 1);
+
+  const receiptsGet = await cleansingReceiptsRoute.handleGetCleansingReceipts(
+    new Request('https://d4t4.win/api/cleansing/receipts?requestId=req_1', {
+      headers: { 'Cf-Access-Jwt-Assertion': 'zt_clean' },
+    }),
+    env,
+  );
+  assert.equal(receiptsGet.status, 200);
+  assert.equal((await receiptsGet.json()).receipts.length, 1);
+
+  const reviewOk = await cleansingReceiptsRoute.handlePostCleansingReceiptReview(
+    new Request('https://d4t4.win/api/cleansing/receipts', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_clean',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrfToken}`,
+        'X-CSRF-Token': csrfToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ requestId: 'req_1', decision: 'approve_removed', note: 'Confirmed' }),
+    }),
+    env,
+  );
+  assert.equal(reviewOk.status, 200);
+  assert.equal((await reviewOk.json()).state, 'verified_removed');
+
+  const healthGet = await cleansingHealthRoute.handleGetCleansingHealth(
+    new Request('https://d4t4.win/api/cleansing/health', {
+      headers: { 'Cf-Access-Jwt-Assertion': 'zt_clean' },
+    }),
+    env,
+  );
+  assert.equal(healthGet.status, 200);
+  assert.equal((await healthGet.json()).catalogHealth.total, 739);
 });

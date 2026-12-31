@@ -1,6 +1,49 @@
 import React, { useState } from 'react';
-import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check, Layers, Clock } from 'lucide-react';
+import { ExternalLink, Mail, ChevronDown, ChevronUp, StickyNote, X, RefreshCw, Check, Layers, Clock, ShieldCheck } from 'lucide-react';
 import { daysSince } from '../utils/deadlines';
+
+const VERIFIED_STATE_BADGE = {
+  verified_removed: {
+    label: 'Verified · DMARC',
+    cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/35 hover:bg-emerald-500/30',
+  },
+  awaiting_confirmation: {
+    label: 'Awaiting Confirm',
+    cls: 'bg-blue-500/15 text-blue-200 border-blue-500/30 hover:bg-blue-500/25',
+  },
+  manual_review: {
+    label: 'Manual Review',
+    cls: 'bg-amber-500/20 text-amber-200 border-amber-500/35 hover:bg-amber-500/30',
+  },
+  escalated: {
+    label: 'Escalated',
+    cls: 'bg-rose-500/20 text-rose-200 border-rose-500/35 hover:bg-rose-500/30',
+  },
+  blocked_manual: {
+    label: 'Bounced/Manual',
+    cls: 'bg-rose-500/15 text-rose-200 border-rose-500/30 hover:bg-rose-500/25',
+  },
+  verification_due: {
+    label: 'Re-Check Due',
+    cls: 'bg-purple-500/20 text-purple-200 border-purple-500/35 hover:bg-purple-500/30',
+  },
+  pending_statutory: {
+    label: 'Pending Verified',
+    cls: 'bg-cyan-500/15 text-cyan-200 border-cyan-500/30 hover:bg-cyan-500/25',
+  },
+  relisted: {
+    label: 'Relisted',
+    cls: 'bg-rose-500/20 text-rose-200 border-rose-500/35 hover:bg-rose-500/30',
+  },
+  queued: {
+    label: 'Queued',
+    cls: 'bg-slate-500/15 text-slate-200 border-white/20 hover:bg-white/10',
+  },
+  dispatched: {
+    label: 'Dispatched',
+    cls: 'bg-blue-500/15 text-blue-200 border-blue-500/30 hover:bg-blue-500/25',
+  },
+};
 
 const safeOptOutUrl = (raw) => {
   if (typeof raw !== 'string') return null;
@@ -18,11 +61,13 @@ const BrokerCard = ({
   note = '',
   network = null,
   health = null,
+  requestRecord = null,
   timestampEntry = null,
   selected = false,
   onToggleSelect,
   onSimulate,
   onEscalate,
+  onOpenReceipts,
   onStatusChange,
   onCascadeStatus,
   onNoteChange
@@ -139,6 +184,17 @@ const BrokerCard = ({
                 >
                   MX OK
                 </span>
+              )}
+              {requestRecord?.state && VERIFIED_STATE_BADGE[requestRecord.state] && (
+                <button
+                  type="button"
+                  onClick={() => onOpenReceipts?.(requestRecord)}
+                  title="Open verification receipts and review history"
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none uppercase border inline-flex items-center gap-1 transition-colors ${VERIFIED_STATE_BADGE[requestRecord.state].cls}`}
+                >
+                  <ShieldCheck size={10} />
+                  {VERIFIED_STATE_BADGE[requestRecord.state].label}
+                </button>
               )}
             </div>
           </div>
