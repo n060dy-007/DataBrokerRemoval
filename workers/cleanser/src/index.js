@@ -1,5 +1,22 @@
 import { DurableObject } from 'cloudflare:workers';
+import { INTERNAL_AUTH_HEADER, verifyTimestampedSignature } from './crypto.js';
+import {
+  finalizeRemovalBatch,
+  prepareRemovalBatch,
+  reviewVerificationReceipt,
+} from './dispatch.js';
 import { createCleanserRepository } from './repository.js';
+
+function jsonReply(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
 
 export class CleanserStore extends DurableObject {
   constructor(ctx, env) {
@@ -10,32 +27,89 @@ export class CleanserStore extends DurableObject {
     });
   }
 
-  async fetch() {
-    return new Response(
-      JSON.stringify({ ok: false, error: 'not_found' }),
-      {
-        status: 404,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-        },
-      },
-    );
+  async fetch(request) {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    if (request.method === 'POST' && pathname === '/internal/dispatch/prepare') {
+      const body = await request.json().catch(() => null);
+      const res = await prepareRemovalBatch(this.repo, this.env, body);
+      return jsonReply(res, res.ok ? 201 : (res.status || 400));
+    }
+
+    if (request.method === 'POST' && pathname === '/internal/dispatch/finalize') {
+      const body = await request.json().catch(() => null);
+      const res = await finalizeRemovalBatch(this.repo, this.env, body);
+      return jsonReply(res, res.ok ? 200 : (res.status || 400));
+    }
+
+    if (request.method === 'GET' && pathname === '/internal/runs') {
+      const hubUserId = (url.searchParams.get('hubUserId') || '').trim();
+      if (!hubUserId) return jsonReply({ ok: false, error: 'missing_hub_user_id' }, 400);
+      const limit = Number.parseInt(url.searchParams.get('limit') || '100', 10);
+      return jsonReply({ ok: true, ...this.repo.listUserRunsAndRequests(hubUserId, limit) }, 200);
+    }
+
+    if (request.method === 'GET' && pathname === '/internal/receipts') {
+      const hubUserId = (url.searchParams.get('hubUserId') || '').trim();
+      if (!hubUserId) return jsonReply({ ok: false, error: 'missing_hub_user_id' }, 400);
+      const requestId = (url.searchParams.get('requestId') || '').trim() || null;
+      const limit = Number.parseInt(url.searchParams.get('limit') || '100', 10);
+      return jsonReply({ ok: true, receipts: this.repo.listReceiptsForUser(hubUserId, requestId, limit) }, 200);
+    }
+
+    if (request.method === 'POST' && pathname === '/internal/receipts/review') {
+      const body = await request.json().catch(() => null);
+      const res = await reviewVerificationReceipt(this.repo, this.env, body);
+      return jsonReply(res, res.ok ? 200 : (res.status || 400));
+    }
+
+    if (request.method === 'GET' && pathname === '/internal/health') {
+      return jsonReply({ ok: true, catalogHealth: this.repo.getCatalogHealthSummary() }, 200);
+    }
+
+    return jsonReply({ ok: false, error: 'not_found' }, 404);
   }
 }
 
+export async function handleWorkerFetch(request, env) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith('/internal/')) {
+    return jsonReply({ ok: false, error: 'not_found' }, 404);
+  }
+
+  let bodyText = '';
+  if (request.method === 'POST' || request.method === 'PUT') {
+    bodyText = await request.text();
+    if (new TextEncoder().encode(bodyText).byteLength > 64 * 1024) {
+      return jsonReply({ ok: false, error: 'payload_too_large' }, 413);
+    }
+  }
+
+  const signMessage = request.method === 'GET'
+    ? `GET:${url.pathname}${url.search}`
+    : bodyText;
+
+  const authCheck = await verifyTimestampedSignature({
+    secret: env?.CLEANSER_INTERNAL_SECRET,
+    headerValue: request.headers.get(INTERNAL_AUTH_HEADER),
+    message: signMessage,
+  });
+  if (!authCheck.ok) {
+    return jsonReply({ ok: false, error: authCheck.error }, authCheck.status);
+  }
+
+  const stub = env.STORE.getByName('d4t4-primary');
+  const forwarded = new Request(request.url, {
+    method: request.method,
+    headers: { 'Content-Type': 'application/json' },
+    ...(request.method === 'GET' ? {} : { body: bodyText }),
+  });
+  return stub.fetch(forwarded);
+}
+
 export default {
-  async fetch() {
-    return new Response(
-      JSON.stringify({ ok: false, error: 'not_found' }),
-      {
-        status: 404,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-        },
-      },
-    );
+  fetch(request, env) {
+    return handleWorkerFetch(request, env);
   },
 };
