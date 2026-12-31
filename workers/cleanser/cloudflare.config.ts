@@ -1,4 +1,4 @@
-import { bindings, defineConfig, defineWorker, exports, triggers } from "cf/config";
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
 
 export default defineConfig({
   accountId: "fad71164914833919a2652fb5284c5c4",
@@ -10,10 +10,6 @@ export default defineConfig({
     exports: {
       CleanserStore: exports.durableObject({ storage: "sqlite" }),
     },
-    triggers: [
-      triggers.scheduled({ schedule: "0 6 * * *" }),
-      triggers.scheduled({ schedule: "0 7 * * 1" }),
-    ],
     observability: {
       enabled: true,
       redactQueryString: true,

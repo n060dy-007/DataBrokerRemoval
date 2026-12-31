@@ -1,10 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
+import { runDailySlaSweep, runWeeklyHealthReport } from './cron.js';
 import { INTERNAL_AUTH_HEADER, verifyTimestampedSignature } from './crypto.js';
 import {
   finalizeRemovalBatch,
   prepareRemovalBatch,
   reviewVerificationReceipt,
 } from './dispatch.js';
+import { handleInboundEmailMessage, processInboundBrokerEmail } from './inbound.js';
 import { createCleanserRepository } from './repository.js';
 
 function jsonReply(body, status = 200) {
@@ -18,13 +20,27 @@ function jsonReply(body, status = 200) {
   });
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export class CleanserStore extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.repo = createCleanserRepository(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
       this.repo.initSchema();
+      const existingAlarm = await ctx.storage.getAlarm();
+      if (existingAlarm === null) {
+        await ctx.storage.setAlarm(Date.now() + DAY_MS);
+      }
     });
+  }
+
+  async alarm() {
+    await runDailySlaSweep(this.repo, this.env);
+    if (new Date().getUTCDay() === 1) {
+      await runWeeklyHealthReport(this.repo, this.env);
+    }
+    await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
   }
 
   async fetch(request) {
@@ -41,6 +57,22 @@ export class CleanserStore extends DurableObject {
       const body = await request.json().catch(() => null);
       const res = await finalizeRemovalBatch(this.repo, this.env, body);
       return jsonReply(res, res.ok ? 200 : (res.status || 400));
+    }
+
+    if (request.method === 'POST' && pathname === '/internal/inbound') {
+      const body = await request.json().catch(() => null);
+      const res = await processInboundBrokerEmail(this.repo, this.env, body || {});
+      return jsonReply(res, res.ok ? 200 : 400);
+    }
+
+    if (request.method === 'POST' && pathname === '/internal/cron/daily') {
+      const res = await runDailySlaSweep(this.repo, this.env);
+      return jsonReply(res, 200);
+    }
+
+    if (request.method === 'POST' && pathname === '/internal/cron/weekly') {
+      const res = await runWeeklyHealthReport(this.repo, this.env);
+      return jsonReply(res, 200);
     }
 
     if (request.method === 'GET' && pathname === '/internal/runs') {
@@ -74,7 +106,7 @@ export class CleanserStore extends DurableObject {
 
 export async function handleWorkerFetch(request, env) {
   const url = new URL(request.url);
-  if (!url.pathname.startsWith('/internal/')) {
+  if (!url.pathname.startsWith('/internal/') || url.pathname === '/internal/inbound' || url.pathname.startsWith('/internal/cron/')) {
     return jsonReply({ ok: false, error: 'not_found' }, 404);
   }
 
@@ -111,5 +143,13 @@ export async function handleWorkerFetch(request, env) {
 export default {
   fetch(request, env) {
     return handleWorkerFetch(request, env);
+  },
+  email(message, env, ctx) {
+    ctx.waitUntil(handleInboundEmailMessage(message, env));
+  },
+  scheduled(controller, env, ctx) {
+    const stub = env.STORE.getByName('d4t4-primary');
+    const path = controller.cron === '0 7 * * 1' ? '/internal/cron/weekly' : '/internal/cron/daily';
+    ctx.waitUntil(stub.fetch(`https://cleanser.internal${path}`, { method: 'POST' }));
   },
 };
