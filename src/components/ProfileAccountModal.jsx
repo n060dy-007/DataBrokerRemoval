@@ -19,6 +19,7 @@ export default function ProfileAccountModal({
   open,
   onClose,
   hubAuth,
+  siteAccess,
   authError,
   onGetVaultSnapshot,
   onApplySyncedVault,
@@ -221,6 +222,17 @@ export default function ProfileAccountModal({
                   <span>Zero-Knowledge Vault</span>
                   <ExternalLink size={12} />
                 </a>
+                {siteAccess?.canOpenCrmWorkspace && (
+                  <a
+                    href={siteAccess.crmWorkspaceUrl || 'https://aicrm.win/sites/d4t4'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-200 text-[11px] font-bold uppercase tracking-wider inline-flex items-center gap-1.5"
+                  >
+                    <span>Open AiCRM (d4t4)</span>
+                    <ExternalLink size={12} />
+                  </a>
+                )}
               </div>
 
               {canSyncCloud ? (

@@ -13,6 +13,7 @@ import LoginLanding from './components/LoginLanding';
 import ProfileAccountModal from './components/ProfileAccountModal';
 import { fetchBrokers } from './lib/brokersClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
+import { fetchSiteAccess } from './lib/sitesClient';
 import {
   LEGAL_TEMPLATES,
   generateEmailTemplate,
@@ -102,6 +103,7 @@ const App = () => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authError, setAuthError] = useState('');
   const [loggedOutNotice, setLoggedOutNotice] = useState(false);
+  const [siteAccess, setSiteAccess] = useState(null);
 
   const [brokers, setBrokers] = useState([]);
   const [categories, setCategories] = useState({});
@@ -182,12 +184,18 @@ const App = () => {
       setShowSimulator(false);
       setAuthModalOpen(false);
       setSelectedIds(new Set());
+      setSiteAccess(null);
       return undefined;
     }
 
     let mounted = true;
     setDataLoading(true);
     setDataError(null);
+
+    fetchSiteAccess().then((res) => {
+      if (!mounted) return;
+      if (res.ok) setSiteAccess(res);
+    });
 
     fetchBrokers().then((res) => {
       if (!mounted) return;
@@ -1848,6 +1856,7 @@ const App = () => {
           setAuthError('');
         }}
         hubAuth={hubAuth}
+        siteAccess={siteAccess}
         authError={authError}
         onGetVaultSnapshot={getVaultSnapshot}
         onApplySyncedVault={applySyncedVault}

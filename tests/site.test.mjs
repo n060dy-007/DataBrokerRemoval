@@ -8,7 +8,14 @@ import * as meRoute from '../functions/api/auth/me.js';
 import * as configRoute from '../functions/api/auth/config.js';
 import * as restoreRoute from '../functions/api/auth/config/restore.js';
 import * as brokersRoute from '../functions/api/brokers.js';
+import * as siteAccessRoute from '../functions/api/sites/access.js';
 import * as apiCatchAllRoute from '../functions/api/[[path]].js';
+import {
+  dispatchHubSiteEmail,
+  evaluateHubEmailDecision,
+  getUserSiteMemberships,
+  listHubEmailDecisions,
+} from '../functions/_lib/hubServices.js';
 import {
   clearAllStates,
   clearLegacyState,
@@ -627,4 +634,101 @@ test('riskScore computes weighted exposure metrics and category breakdowns', () 
   assert.equal(breakdown[0].pct, 50);
   assert.equal(breakdown[1].code, 'M');
   assert.equal(breakdown[1].total, 1);
+});
+
+test('hubServices wraps AUTH_HUB RPCs and /api/sites/access fails closed', async () => {
+  let lastEmailPayload = null;
+  const env = {
+    AUTH_HUB_ISSUER: 'https://auth.aisecurity.win',
+    AUTH_HUB_SITE_SLUG: 'd4t4',
+    AUTH_HUB_CLIENT_ID: 'site_d4t4',
+    AUTH_HUB_CLIENT_SECRET: 'test_secret_value_not_real',
+    SESSION: { async get() { return null; }, async delete() {} },
+    AUTH_HUB: {
+      async verifyRequest({ cfAccessJwt }) {
+        if (cfAccessJwt === 'zt_staff') {
+          return {
+            authenticated: true,
+            principalType: 'user',
+            user: { id: 'usr_staff', email: 'staff@example.com', emailVerified: true, isAdmin: false },
+            groups: [],
+            amr: ['pwd', 'otp'],
+          };
+        }
+        return { authenticated: false, principalType: 'anonymous', groups: [] };
+      },
+      async getUserSites(userId) {
+        if (userId === 'usr_staff') {
+          return [{ siteId: 'site-d4t4', slug: 'd4t4', name: 'd4t4.win', role: 'editor', domains: ['d4t4.win'] }];
+        }
+        return [];
+      },
+      async sendSiteEmail(payload) {
+        lastEmailPayload = payload;
+        return { ok: true, siteSlug: payload.siteSlug, from: payload.fromAddress, provider: 'profile_hub_jev_email' };
+      },
+      async evaluateEmailDecision(payload) {
+        return { ok: true, decision: 'allow', siteSlug: payload.siteSlug };
+      },
+      async listEmailDecisions(payload) {
+        return { ok: true, decisions: [], siteSlug: payload.siteSlug };
+      },
+    },
+  };
+
+  assert.equal(typeof siteAccessRoute.onRequestGet, 'function');
+  assert.equal(typeof siteAccessRoute.onRequestOptions, 'function');
+  assert.equal(typeof siteAccessRoute.onRequest, 'function');
+
+  const disallowed = siteAccessRoute.onRequest({
+    request: new Request('https://d4t4.win/api/sites/access', { method: 'POST' }),
+    env,
+  });
+  assert.equal(disallowed.status, 405);
+  assert.equal(disallowed.headers.get('Allow'), 'GET');
+
+  const unauth = await siteAccessRoute.handleGetSiteAccess(
+    new Request('https://d4t4.win/api/sites/access'),
+    env,
+  );
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get('Cache-Control'), 'no-store');
+
+  const authed = await siteAccessRoute.handleGetSiteAccess(
+    new Request('https://d4t4.win/api/sites/access', {
+      headers: { 'Cf-Access-Jwt-Assertion': 'zt_staff' },
+    }),
+    env,
+  );
+  assert.equal(authed.status, 200);
+  assert.equal(authed.headers.get('Cache-Control'), 'private, no-store');
+  const body = await authed.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.canOpenCrmWorkspace, true);
+  assert.equal(body.crmWorkspaceUrl, 'https://aicrm.win/sites/d4t4');
+  assert.equal(body.sites[0].slug, 'd4t4');
+
+  const viewerAccess = await getUserSiteMemberships(
+    { AUTH_HUB: { async getUserSites() { return [{ slug: 'd4t4', role: 'viewer' }]; } } },
+    { user: { id: 'u2', isAdmin: false } },
+  );
+  assert.equal(viewerAccess.canOpenCrmWorkspace, false);
+
+  const emailRes = await dispatchHubSiteEmail(env, {
+    to: 'privacy@example.com',
+    subject: 'Deletion Request',
+    text: 'Please delete my record.',
+    replyTo: 'removals@d4t4.win',
+  });
+  assert.equal(emailRes.ok, true);
+  assert.equal(lastEmailPayload.siteSlug, 'd4t4');
+  assert.equal(lastEmailPayload.fromAddress, 'privacy@aisecurity.win');
+  assert.equal(lastEmailPayload.category, 'transactional');
+
+  const unconfigured = await dispatchHubSiteEmail({}, { to: 'a@example.com', subject: 'x', text: 'y' });
+  assert.equal(unconfigured.ok, false);
+  assert.equal(unconfigured.error, 'hub_email_unconfigured');
+
+  assert.equal((await evaluateHubEmailDecision(env, { subject: 'Test' })).ok, true);
+  assert.equal((await listHubEmailDecisions(env, { limit: 10 })).ok, true);
 });
