@@ -42,6 +42,14 @@ import {
   sanitizeCsvCell,
 } from '../src/utils/exportUtils.js';
 import { computeCategoryBreakdown, computeExposureMetrics } from '../src/utils/riskScore.js';
+import {
+  canonicalizeOptOutUrl,
+  classifyHttpProbe,
+  detectCatalogDuplicates,
+  isPrivateIp,
+  normalizePrivacyEmail,
+  scoreOptOutRelevance,
+} from '../src/utils/brokerCleanser.js';
 import { CM, R } from '../src/data/brokers.js';
 import { buildParentNetworks } from '../src/data/networks.js';
 import { UNIVERSAL_OPT_OUTS, UNIVERSAL_OPT_OUT_CATEGORIES } from '../src/data/universalOptOuts.js';
@@ -833,4 +841,51 @@ test('crmClient signs HMAC payloads and /api/crm/* routes enforce auth, CSRF, an
   const syncBody = await syncOk.json();
   assert.equal(syncBody.ok, true);
   assert.match(syncBody.snapshotSha256, /^[0-9a-f]{64}$/);
+});
+
+test('brokerCleanser enforces SSRF private-IP checks, URL/email canonicalization, fuzzy dedup, and soft-404 scoring', () => {
+  assert.equal(isPrivateIp('127.0.0.1'), true);
+  assert.equal(isPrivateIp('10.0.0.5'), true);
+  assert.equal(isPrivateIp('169.254.169.254'), true);
+  assert.equal(isPrivateIp('172.16.0.1'), true);
+  assert.equal(isPrivateIp('192.168.1.10'), true);
+  assert.equal(isPrivateIp('100.64.0.1'), true);
+  assert.equal(isPrivateIp('::1'), true);
+  assert.equal(isPrivateIp('fe80::1'), true);
+  assert.equal(isPrivateIp('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateIp('93.184.216.34'), false);
+  assert.equal(isPrivateIp('2606:2800:220:1:248:1893:25c8:1946'), false);
+
+  const canon = canonicalizeOptOutUrl('https://WWW.Example.COM/opt-out/?utm_source=x&fbclid=y&tab=1#top');
+  assert.equal(canon.ok, true);
+  assert.equal(canon.url, 'https://www.example.com/opt-out?tab=1');
+  assert.equal(canonicalizeOptOutUrl('http://example.com').ok, false);
+  assert.equal(canonicalizeOptOutUrl('https://user:pass@example.com').ok, false);
+
+  assert.equal(normalizePrivacyEmail('  Privacy@Example.COM ').email, 'privacy@example.com');
+  assert.equal(normalizePrivacyEmail('x@mailinator.com').ok, false);
+  assert.equal(normalizePrivacyEmail('bad\r\n@example.com').ok, false);
+
+  const dupes = detectCatalogDuplicates([
+    ['b1', 'Spokeo Inc', 'P', 'h', 'https://www.spokeo.com/optout'],
+    ['b2', 'Spokeo LLC', 'P', 'h', 'https://spokeo.com/optout/'],
+  ]);
+  assert.equal(dupes.exactUrls.length, 1);
+  assert.equal(dupes.fuzzyNames.length, 1);
+
+  const relOk = scoreOptOutRelevance('<h1>Opt-Out &amp; CCPA Privacy Choices</h1><p>Do Not Sell or delete my personal data.</p>');
+  assert.equal(relOk.parkedOrSoft404, false);
+  assert.ok(relOk.score >= 60);
+
+  const relParked = scoreOptOutRelevance('<html><body><h1>Domain is for sale — Buy this domain</h1></body></html>');
+  assert.equal(relParked.parkedOrSoft404, true);
+  assert.equal(relParked.score, 0);
+
+  assert.equal(classifyHttpProbe({ status: 200, redirected: false, relevance: relOk }), 'verified_live');
+  assert.equal(classifyHttpProbe({ status: 200, redirected: true, relevance: relOk }), 'redirected_canonical');
+  assert.equal(classifyHttpProbe({ status: 200, redirected: false, relevance: relParked }), 'soft_404_or_parked');
+  assert.equal(classifyHttpProbe({ status: 403 }), 'bot_protected_live');
+  assert.equal(classifyHttpProbe({ status: 404 }), 'dead_http');
+  assert.equal(classifyHttpProbe({ status: 0, error: 'TimeoutError: timed out' }), 'timeout');
+  assert.equal(classifyHttpProbe({ status: 0, ssrfBlocked: true }), 'ssrf_blocked');
 });
