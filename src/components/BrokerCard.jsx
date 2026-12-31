@@ -17,6 +17,7 @@ const BrokerCard = ({
   status = 'notstarted',
   note = '',
   network = null,
+  health = null,
   timestampEntry = null,
   selected = false,
   onToggleSelect,
@@ -105,6 +106,38 @@ const BrokerCard = ({
                 >
                   <Layers size={10} />
                   {network.name} · {network.count}
+                </span>
+              )}
+              {health?.s === 'verified_live' && (
+                <span
+                  title={`HTTP ${health.code || 200} live opt-out portal`}
+                  className="text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 px-1.5 py-0.5 rounded leading-none uppercase"
+                >
+                  Live
+                </span>
+              )}
+              {health?.s === 'bot_protected_live' && (
+                <span
+                  title={`WAF/bot-protected live site (HTTP ${health.code})`}
+                  className="text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/25 px-1.5 py-0.5 rounded leading-none uppercase"
+                >
+                  WAF Live
+                </span>
+              )}
+              {(health?.s === 'dead_http' || health?.s === 'dns_or_tls_dead' || health?.s === 'timeout' || health?.s === 'ssrf_blocked') && (
+                <span
+                  title={`Last verification check: ${health.s}${health.code ? ` (HTTP ${health.code})` : ''}`}
+                  className="text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/25 px-1.5 py-0.5 rounded leading-none uppercase"
+                >
+                  Check Portal
+                </span>
+              )}
+              {health?.mx === true && (
+                <span
+                  title="Privacy email domain has valid MX records"
+                  className="text-[10px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 px-1.5 py-0.5 rounded leading-none uppercase"
+                >
+                  MX OK
                 </span>
               )}
             </div>

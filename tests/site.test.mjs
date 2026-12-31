@@ -51,6 +51,7 @@ import {
   scoreOptOutRelevance,
 } from '../src/utils/brokerCleanser.js';
 import { CM, R } from '../src/data/brokers.js';
+import { CATALOG_HEALTH } from '../src/data/catalogHealth.js';
 import { buildParentNetworks } from '../src/data/networks.js';
 import { UNIVERSAL_OPT_OUTS, UNIVERSAL_OPT_OUT_CATEGORIES } from '../src/data/universalOptOuts.js';
 
@@ -311,6 +312,8 @@ test('GET /api/brokers fails closed, clears stale cookie, and returns full broke
   assert.equal(body.networks['suppression.peopleconnect.us'].name, 'PeopleConnect');
   assert.equal(Array.isArray(body.universalOptOuts), true);
   assert.equal(body.universalOptOuts.length, UNIVERSAL_OPT_OUTS.length);
+  assert.equal(body.catalogHealth.summary.total, R.length);
+  assert.equal(body.catalogHealth.summary.mxInvalid, 0);
 
   const optRes = brokersRoute.onRequestOptions({
     request: new Request('https://d4t4.win/api/brokers', { method: 'OPTIONS' }),
@@ -888,4 +891,29 @@ test('brokerCleanser enforces SSRF private-IP checks, URL/email canonicalization
   assert.equal(classifyHttpProbe({ status: 404 }), 'dead_http');
   assert.equal(classifyHttpProbe({ status: 0, error: 'TimeoutError: timed out' }), 'timeout');
   assert.equal(classifyHttpProbe({ status: 0, ssrfBlocked: true }), 'ssrf_blocked');
+});
+
+test('catalogHealth covers every broker row with zero invalid MX domains', () => {
+  assert.equal(CATALOG_HEALTH.summary.total, R.length);
+  assert.equal(CATALOG_HEALTH.summary.mxInvalid, 0);
+  assert.equal(Object.keys(CATALOG_HEALTH.byBrokerId).length, R.length);
+  const validStatuses = new Set([
+    'verified_live',
+    'bot_protected_live',
+    'redirected_canonical',
+    'soft_404_or_parked',
+    'dead_http',
+    'dns_or_tls_dead',
+    'timeout',
+    'ssrf_blocked',
+  ]);
+  for (const row of R) {
+    const entry = CATALOG_HEALTH.byBrokerId[row[0]];
+    assert.ok(entry, `missing catalogHealth for ${row[0]}`);
+    assert.equal(validStatuses.has(entry.s), true, `invalid status ${entry.s} for ${row[0]}`);
+    assert.equal(entry.mx === null || typeof entry.mx === 'boolean', true);
+    if (entry.mx === false) {
+      assert.fail(`unexpected invalid MX for ${row[0]}`);
+    }
+  }
 });

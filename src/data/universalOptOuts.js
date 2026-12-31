@@ -102,7 +102,7 @@ export const UNIVERSAL_OPT_OUTS = [
     category: 'Secondary Freezes',
     impact: 'High',
     duration: '10 min',
-    url: 'https://www.sagestreamllc.com/freeze-or-unfreeze/',
+    url: 'https://consumer.risk.lexisnexis.com/',
     summary: 'Freezes secondary credit scores used by auto lenders, credit cards, and insurers.',
   },
   {

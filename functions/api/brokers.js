@@ -1,4 +1,5 @@
 import { CM, R } from '../../src/data/brokers.js';
+import { CATALOG_HEALTH } from '../../src/data/catalogHealth.js';
 import { buildParentNetworks } from '../../src/data/networks.js';
 import { UNIVERSAL_OPT_OUTS } from '../../src/data/universalOptOuts.js';
 import { jsonResponse } from '../_lib/hubAuth.js';
@@ -44,7 +45,14 @@ export async function handleGetBrokers(request, env, opts = {}) {
   }
   return jsonResponse(
     request,
-    { ok: true, categories: CM, brokers: R, networks: NETWORKS, universalOptOuts: UNIVERSAL_OPT_OUTS },
+    {
+      ok: true,
+      categories: CM,
+      brokers: R,
+      networks: NETWORKS,
+      universalOptOuts: UNIVERSAL_OPT_OUTS,
+      catalogHealth: CATALOG_HEALTH,
+    },
     200,
     { 'Cache-Control': 'private, no-store', Vary: 'Cookie' },
   );

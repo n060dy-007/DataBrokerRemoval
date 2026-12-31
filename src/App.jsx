@@ -109,6 +109,7 @@ const App = () => {
   const [categories, setCategories] = useState({});
   const [networks, setNetworks] = useState({});
   const [universalItems, setUniversalItems] = useState([]);
+  const [catalogHealth, setCatalogHealth] = useState(null);
   const [universalProgress, setUniversalProgress] = useState({});
   const [universalCategory, setUniversalCategory] = useState('ALL');
   const [dataLoading, setDataLoading] = useState(true);
@@ -169,6 +170,7 @@ const App = () => {
       setCategories({});
       setNetworks({});
       setUniversalItems([]);
+      setCatalogHealth(null);
       setUniversalProgress({});
       setUniversalCategory('ALL');
       setDataLoading(true);
@@ -214,6 +216,7 @@ const App = () => {
       setCategories(res.categories);
       setNetworks(res.networks || {});
       setUniversalItems(res.universalOptOuts || []);
+      setCatalogHealth(res.catalogHealth || null);
       setDataLoading(false);
     });
 
@@ -885,9 +888,14 @@ const App = () => {
             <h1 className="text-3xl md:text-4xl font-bold tracking-tight text-white mb-1.5">
               {VIEW_META[currentView]}
             </h1>
-            <p className="text-slate-400 text-xs font-medium flex items-center gap-2">
+            <p className="text-slate-400 text-xs font-medium flex flex-wrap items-center gap-2">
               <Globe size={13} className="text-blue-400" />
-              Tracking {allBrokers.length} data brokers
+              <span>Tracking {allBrokers.length} data brokers</span>
+              {catalogHealth?.summary && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[10px] font-semibold">
+                  {catalogHealth.summary.verifiedLive + catalogHealth.summary.botProtectedLive} live · {catalogHealth.summary.mxValid} MX OK
+                </span>
+              )}
             </p>
           </div>
 
@@ -1349,6 +1357,7 @@ const App = () => {
                     status={progress[broker[0]]}
                     note={notes[broker[0]]}
                     network={brokerNetworkMap[broker[0]]}
+                    health={catalogHealth?.byBrokerId?.[broker[0]] || null}
                     timestampEntry={timestamps[broker[0]]}
                     selected={selectedIds.has(broker[0])}
                     onToggleSelect={toggleSelectBroker}
