@@ -9,7 +9,11 @@ import * as configRoute from '../functions/api/auth/config.js';
 import * as restoreRoute from '../functions/api/auth/config/restore.js';
 import * as brokersRoute from '../functions/api/brokers.js';
 import * as siteAccessRoute from '../functions/api/sites/access.js';
+import * as crmStatusRoute from '../functions/api/crm/status.js';
+import * as crmIntakeRoute from '../functions/api/crm/intake.js';
+import * as crmSyncRoute from '../functions/api/crm/sync.js';
 import * as apiCatchAllRoute from '../functions/api/[[path]].js';
+import { sendCrmEvent, signD4t4CrmPayload } from '../functions/_lib/crmClient.js';
 import {
   dispatchHubSiteEmail,
   evaluateHubEmailDecision,
@@ -731,4 +735,102 @@ test('hubServices wraps AUTH_HUB RPCs and /api/sites/access fails closed', async
 
   assert.equal((await evaluateHubEmailDecision(env, { subject: 'Test' })).ok, true);
   assert.equal((await listHubEmailDecisions(env, { limit: 10 })).ok, true);
+});
+
+test('crmClient signs HMAC payloads and /api/crm/* routes enforce auth, CSRF, and HTTP methods', async () => {
+  const secret = 'test_d4t4_crm_shared_secret_32_bytes_min';
+  const sig = await signD4t4CrmPayload(secret, 1798730000, '{"a":1}');
+  assert.match(sig, /^t=1798730000,v1=[0-9a-f]{64}$/);
+
+  let captured = null;
+  const env = {
+    D4T4_CRM_SHARED_SECRET: secret,
+    AUTH_HUB_ISSUER: 'https://auth.aisecurity.win',
+    AUTH_HUB_SITE_SLUG: 'd4t4',
+    AUTH_HUB_CLIENT_ID: 'site_d4t4',
+    AUTH_HUB_CLIENT_SECRET: 'secret',
+    SESSION: {
+      async get() { return null; },
+      async put() {},
+      async delete() {},
+    },
+    AICRM: {
+      async fetch(url, init) {
+        captured = { url, init };
+        return new Response(JSON.stringify({ ok: true, duplicated: false, eventId: 'evt_1', status: 'processed' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    },
+    AUTH_HUB: {
+      async verifyRequest({ cfAccessJwt }) {
+        if (cfAccessJwt === 'zt_ok') {
+          return {
+            authenticated: true,
+            principalType: 'user',
+            user: { id: 'usr_1', email: 'u@example.com', emailVerified: true, isAdmin: false },
+            profile: { displayName: 'Ada' },
+            groups: [],
+            amr: ['pwd', 'otp'],
+          };
+        }
+        return { authenticated: false, principalType: 'anonymous', groups: [] };
+      },
+    },
+  };
+
+  assert.equal((await sendCrmEvent({}, { eventType: 'd4t4.cleansing.synced', idempotencyKey: 'k1', payload: {} })).error, 'crm_unconfigured');
+  const sent = await sendCrmEvent(env, {
+    eventType: 'd4t4.cleansing.synced',
+    idempotencyKey: 'k1',
+    payload: { removed: 3 },
+  });
+  assert.equal(sent.ok, true);
+  assert.equal(captured.url, 'https://aicrm.win/api/integrations/d4t4/events');
+  assert.match(captured.init.headers['X-D4T4-Signature'], /^t=\d+,v1=[0-9a-f]{64}$/);
+
+  assert.equal(crmStatusRoute.onRequest({ request: new Request('https://d4t4.win/api/crm/status', { method: 'POST' }), env }).status, 405);
+  assert.equal(crmIntakeRoute.onRequest({ request: new Request('https://d4t4.win/api/crm/intake', { method: 'GET' }), env }).status, 405);
+  assert.equal(crmSyncRoute.onRequest({ request: new Request('https://d4t4.win/api/crm/sync', { method: 'GET' }), env }).status, 405);
+
+  assert.equal((await crmStatusRoute.handleGetCrmStatus(new Request('https://d4t4.win/api/crm/status'), env)).status, 401);
+  assert.equal((await crmIntakeRoute.handlePostCrmIntake(new Request('https://d4t4.win/api/crm/intake', { method: 'POST' }), env)).status, 401);
+  assert.equal((await crmSyncRoute.handlePostCrmSync(new Request('https://d4t4.win/api/crm/sync', { method: 'POST' }), env)).status, 401);
+
+  // Authenticated POST without CSRF token fails closed with 403
+  const csrfFail = await crmSyncRoute.handlePostCrmSync(
+    new Request('https://d4t4.win/api/crm/sync', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_ok',
+        Origin: 'https://d4t4.win',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ totalBrokers: 739, removed: 10 }),
+    }),
+    env,
+  );
+  assert.equal(csrfFail.status, 403);
+
+  // Authenticated POST with matching Origin + CSRF succeeds
+  const csrfToken = 'a'.repeat(40);
+  const syncOk = await crmSyncRoute.handlePostCrmSync(
+    new Request('https://d4t4.win/api/crm/sync', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_ok',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrfToken}`,
+        'X-CSRF-Token': csrfToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ totalBrokers: 739, removed: 10, pending: 2, overdueCount: 1, exposureScore: 80 }),
+    }),
+    env,
+  );
+  assert.equal(syncOk.status, 201);
+  const syncBody = await syncOk.json();
+  assert.equal(syncBody.ok, true);
+  assert.match(syncBody.snapshotSha256, /^[0-9a-f]{64}$/);
 });

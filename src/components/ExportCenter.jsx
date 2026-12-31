@@ -1,5 +1,5 @@
-import React, { useRef } from 'react';
-import { Download, FileSpreadsheet, FileJson, Upload, Printer } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Download, FileSpreadsheet, FileJson, Upload, Printer, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   buildBackupJson,
   buildTrackerCsv,
@@ -7,6 +7,9 @@ import {
   parseAndValidateBackupJson,
   triggerFileDownload,
 } from '../utils/exportUtils';
+import { computeComplianceBuckets } from '../utils/deadlines';
+import { computeExposureMetrics } from '../utils/riskScore';
+import { requestManagedCleansing, syncSnapshotToCrm } from '../lib/crmClient';
 
 export default function ExportCenter({
   brokers,
@@ -15,11 +18,73 @@ export default function ExportCenter({
   notes,
   timestamps,
   snapshot,
+  hubAuth,
+  userData,
   onImportBackup,
   onNotify,
 }) {
   const fileInputRef = useRef(null);
+  const [crmBusy, setCrmBusy] = useState(null);
   const dateStamp = new Date().toISOString().slice(0, 10);
+
+  const handleSyncToCrm = async () => {
+    setCrmBusy('sync');
+    const metrics = computeExposureMetrics(brokers, progress);
+    const buckets = computeComplianceBuckets(brokers, progress, timestamps);
+    const escalations = [...buckets.overdueCcpa, ...buckets.overdueGdpr].slice(0, 50).map((item) => ({
+      brokerId: item.broker[0],
+      days: item.days,
+    }));
+    const removed = Object.values(progress).filter((s) => s === 'done').length;
+    const pending = Object.values(progress).filter((s) => s === 'pending').length;
+    const res = await syncSnapshotToCrm(
+      {
+        totalBrokers: brokers.length,
+        removed,
+        pending,
+        overdueCount: buckets.overdueCcpa.length + buckets.overdueGdpr.length,
+        exposureScore: metrics.remainingRiskScore,
+        escalations,
+      },
+      hubAuth?.csrfToken || '',
+    );
+    setCrmBusy(null);
+    if (!res.ok) {
+      onNotify(`Could not sync to AiCRM (${res.error}).`, 'error');
+      return;
+    }
+    onNotify(
+      res.data.duplicated
+        ? 'AiCRM already has this exact snapshot.'
+        : `Synced snapshot to AiCRM (${res.data.snapshotSha256?.slice(0, 10) || 'ok'}).`,
+      'success',
+    );
+  };
+
+  const handleRequestManaged = async () => {
+    setCrmBusy('intake');
+    const removed = Object.values(progress).filter((s) => s === 'done').length;
+    const res = await requestManagedCleansing(
+      {
+        fullName: userData?.fullName || hubAuth?.profile?.displayName || '',
+        email: userData?.email || hubAuth?.user?.email || '',
+        phone: userData?.phone || '',
+        summary: `Managed removal request from d4t4.win (${removed}/${brokers.length} removed).`,
+      },
+      hubAuth?.csrfToken || '',
+    );
+    setCrmBusy(null);
+    if (!res.ok) {
+      onNotify(`Could not submit managed request (${res.error}).`, 'error');
+      return;
+    }
+    onNotify(
+      res.data.duplicated
+        ? 'A managed cleansing request was already submitted today.'
+        : 'Submitted managed cleansing request to AiCRM.',
+      'success',
+    );
+  };
 
   const trackedRows = brokers.filter((b) => {
     const st = progress[b[0]];
@@ -122,6 +187,24 @@ export default function ExportCenter({
           >
             <Printer size={15} />
             Print Compliance Report
+          </button>
+          <button
+            type="button"
+            disabled={crmBusy !== null || !hubAuth?.authenticated}
+            onClick={handleSyncToCrm}
+            className="px-4 py-2.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-200 text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <RefreshCw size={15} />
+            {crmBusy === 'sync' ? 'Syncing…' : 'Sync Snapshot to AiCRM'}
+          </button>
+          <button
+            type="button"
+            disabled={crmBusy !== null || !hubAuth?.authenticated}
+            onClick={handleRequestManaged}
+            className="px-4 py-2.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-200 text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <ShieldCheck size={15} />
+            {crmBusy === 'intake' ? 'Submitting…' : 'Request Managed Cleansing'}
           </button>
         </div>
       </div>

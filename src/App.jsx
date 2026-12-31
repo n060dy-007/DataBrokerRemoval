@@ -1640,6 +1640,8 @@ const App = () => {
                 notes={notes}
                 timestamps={timestamps}
                 snapshot={getVaultSnapshot()}
+                hubAuth={hubAuth}
+                userData={userData}
                 onImportBackup={applySyncedVault}
                 onNotify={showToast}
               />
