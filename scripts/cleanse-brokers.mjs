@@ -94,7 +94,7 @@ async function probeUrlSafe(startUrl, timeoutMs) {
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const parsed = new URL(currentUrl);
     if (parsed.protocol !== 'https:') {
-      return {
+      const r = {
         url: startUrl,
         finalUrl: currentUrl,
         redirected,
@@ -103,12 +103,13 @@ async function probeUrlSafe(startUrl, timeoutMs) {
         relevance: { score: 0, parkedOrSoft404: false, matchedTerms: [] },
         error: 'redirect_to_non_https',
       };
+      return { ...r, classification: classifyHttpProbe(r) };
     }
 
     const hostCheck = await resolveSafeHost(parsed.hostname);
     if (!hostCheck.safe) {
       const isPrivate = String(hostCheck.reason || '').startsWith('private_');
-      return {
+      const r = {
         url: startUrl,
         finalUrl: currentUrl,
         redirected,
@@ -117,6 +118,7 @@ async function probeUrlSafe(startUrl, timeoutMs) {
         relevance: { score: 0, parkedOrSoft404: false, matchedTerms: [] },
         error: hostCheck.reason,
       };
+      return { ...r, classification: classifyHttpProbe(r) };
     }
 
     try {
@@ -134,7 +136,7 @@ async function probeUrlSafe(startUrl, timeoutMs) {
         const loc = res.headers.get('location');
         await res.body?.cancel().catch(() => undefined);
         if (!loc) {
-          return {
+          const r = {
             url: startUrl,
             finalUrl: currentUrl,
             redirected,
@@ -143,6 +145,7 @@ async function probeUrlSafe(startUrl, timeoutMs) {
             relevance: { score: 0, parkedOrSoft404: false, matchedTerms: [] },
             error: 'redirect_missing_location',
           };
+          return { ...r, classification: classifyHttpProbe(r) };
         }
         const nextUrl = new URL(loc, currentUrl).toString();
         const nextCanon = canonicalizeOptOutUrl(nextUrl);
