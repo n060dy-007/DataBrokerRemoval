@@ -20,6 +20,7 @@ export default function ProfileAccountModal({
   onClose,
   hubAuth,
   siteAccess,
+  profileHubData = null,
   authError,
   onGetVaultSnapshot,
   onApplySyncedVault,
@@ -50,6 +51,13 @@ export default function ProfileAccountModal({
 
   if (!open) return null;
 
+  const fallbackUsername = hubAuth?.profile?.username ? String(hubAuth.profile.username).trim().toLowerCase() : '';
+  const profileHubLinks = profileHubData?.links || {
+    hubHome: 'https://profilehub.win',
+    sitePage: 'https://profilehub.win/s/d4t4',
+    userPage: fallbackUsername ? `https://profilehub.win/u/${encodeURIComponent(fallbackUsername)}` : null,
+  };
+
   const handleSignOut = async () => {
     if (onBeforeSignOut) onBeforeSignOut();
     await signOut();
@@ -78,7 +86,7 @@ export default function ProfileAccountModal({
                 Profile Hub · d4t4.win
               </h2>
               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                auth.aisecurity.win
+                auth.aisecurity.win · profilehub.win
               </p>
             </div>
           </div>
@@ -119,8 +127,8 @@ export default function ProfileAccountModal({
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   Back up and sync your data-broker removal progress, notes, activity log, and
-                  identity vault across devices with encrypted storage on auth.aisecurity.win,
-                  protected by Passkeys, TOTP 2FA, and Cloudflare Zero Trust.
+                  identity vault across devices with encrypted storage on profilehub.win,
+                  authenticated via auth.aisecurity.win with Passkeys, TOTP 2FA, and Cloudflare Zero Trust.
                 </p>
               </div>
               <div className="flex flex-wrap gap-3">
@@ -196,7 +204,7 @@ export default function ProfileAccountModal({
 
               <div className="flex flex-wrap gap-2">
                 <a
-                  href={`${hubBase}/profile/edit`}
+                  href={profileHubLinks.hubHome}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-[11px] font-bold uppercase tracking-wider inline-flex items-center gap-1.5"
@@ -204,6 +212,26 @@ export default function ProfileAccountModal({
                   <span>Edit Profile</span>
                   <ExternalLink size={12} />
                 </a>
+                <a
+                  href={profileHubLinks.sitePage}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-[11px] font-bold uppercase tracking-wider inline-flex items-center gap-1.5"
+                >
+                  <span>d4t4 Site Profile</span>
+                  <ExternalLink size={12} />
+                </a>
+                {profileHubLinks.userPage && (
+                  <a
+                    href={profileHubLinks.userPage}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-[11px] font-bold uppercase tracking-wider inline-flex items-center gap-1.5"
+                  >
+                    <span>Public Profile</span>
+                    <ExternalLink size={12} />
+                  </a>
+                )}
                 <a
                   href={`${hubBase}/settings`}
                   target="_blank"

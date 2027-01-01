@@ -1,16 +1,49 @@
+import { syncD4t4VaultToProfileHub } from '../../../_lib/profileHubClient.js';
 import { auth, handleOptionsDisallowed } from '../../../_lib/site.js';
 
-export function onRequestPost({ request, env }) {
-  return auth.handleRestoreUserConfig(request, env);
+function isLocalDevRequest(request) {
+  try {
+    const u = new URL(request.url);
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch (err) {
+    return !err;
+  }
+}
+
+export async function handleRestoreConfigWithMirror(request, env, waitUntil, opts = {}) {
+  const res = await auth.handleRestoreUserConfig(request, env, opts);
+  if (res.status === 200 && env?.PROFILE_HUB) {
+    const mirrorTask = (async () => {
+      const [body, session] = await Promise.all([
+        res.clone().json().catch(() => null),
+        auth.getHubAuth(request, env, { ...opts, isDev: Boolean(opts.isDev ?? isLocalDevRequest(request)) }),
+      ]);
+      if (body?.ok && body.settings && session?.decision?.authenticated && session.decision.user?.id) {
+        await syncD4t4VaultToProfileHub(env, session.decision.user.id, body.settings, {
+          siteRole: session.decision.siteRole,
+          fallbackDisplayName: session.decision.profile?.displayName || session.decision.user?.email || '',
+          fallbackUsername: session.decision.profile?.username || null,
+          changeSummary: body.changeSummary || `Restored v${body.restoredFromVersion || ''} from d4t4.win`,
+        });
+      }
+    })();
+    if (typeof waitUntil === 'function') waitUntil(mirrorTask);
+    else await mirrorTask;
+  }
+  return res;
+}
+
+export function onRequestPost({ request, env, waitUntil }) {
+  return handleRestoreConfigWithMirror(request, env, waitUntil);
 }
 
 export function onRequestOptions({ request }) {
   return handleOptionsDisallowed(request, 'POST');
 }
 
-export function onRequest({ request, env }) {
+export function onRequest({ request, env, waitUntil }) {
   if (request.method === 'POST') {
-    return auth.handleRestoreUserConfig(request, env);
+    return handleRestoreConfigWithMirror(request, env, waitUntil);
   }
   return handleOptionsDisallowed(request, 'POST');
 }

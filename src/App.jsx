@@ -15,6 +15,11 @@ import VerificationDrawer from './components/VerificationDrawer';
 import { fetchBrokers } from './lib/brokersClient';
 import { dispatchVerifiedRemoval, fetchCleansingRuns } from './lib/cleansingClient';
 import { fetchHubAuth } from './lib/hubAuthClient';
+import {
+  DEFAULT_PROFILE_HUB_URL,
+  fetchProfileHubProfile,
+  saveProfileHubProfile,
+} from './lib/profileHubClient';
 import { fetchSiteAccess } from './lib/sitesClient';
 import {
   LEGAL_TEMPLATES,
@@ -106,6 +111,8 @@ const App = () => {
   const [authError, setAuthError] = useState('');
   const [loggedOutNotice, setLoggedOutNotice] = useState(false);
   const [siteAccess, setSiteAccess] = useState(null);
+  const [profileHubData, setProfileHubData] = useState(null);
+  const [savingProfileHub, setSavingProfileHub] = useState(false);
   const [cleansingRequestsByBroker, setCleansingRequestsByBroker] = useState({});
   const [activeReceiptRequest, setActiveReceiptRequest] = useState(null);
   const [dispatchingVerified, setDispatchingVerified] = useState(false);
@@ -193,6 +200,8 @@ const App = () => {
       setAuthModalOpen(false);
       setSelectedIds(new Set());
       setSiteAccess(null);
+      setProfileHubData(null);
+      setSavingProfileHub(false);
       setCleansingRequestsByBroker({});
       setActiveReceiptRequest(null);
       setDispatchingVerified(false);
@@ -242,6 +251,18 @@ const App = () => {
     });
 
     const saved = loadState(authScopeId);
+    const savedUserInfo = saved?.userInfo && typeof saved.userInfo === 'object' ? saved.userInfo : null;
+    const hasLocalUserInfo = Boolean(savedUserInfo && Object.values(savedUserInfo).some((v) => typeof v === 'string' && v.trim()));
+
+    fetchProfileHubProfile().then((res) => {
+      if (!mounted || !res.ok) return;
+      setProfileHubData(res);
+      const remoteInfo = res.siteUserProfile?.preferences?.userInfo;
+      if (!hasLocalUserInfo && remoteInfo && typeof remoteInfo === 'object') {
+        setUserData((prev) => ({ ...EMPTY_USER_DATA, ...prev, ...remoteInfo }));
+      }
+    });
+
     setProgress(saved?.progress && typeof saved.progress === 'object' ? saved.progress : {});
     setNotes(saved?.notes && typeof saved.notes === 'object' ? saved.notes : {});
     setTimestamps(saved?.timestamps && typeof saved.timestamps === 'object' ? saved.timestamps : {});
@@ -738,6 +759,46 @@ const App = () => {
     } else {
       showToast('Could not generate .eml draft file.', 'error');
     }
+  };
+
+  const handleSaveProfileToProfileHub = async () => {
+    setSavingProfileHub(true);
+    const res = await saveProfileHubProfile(
+      {
+        siteUserProfile: {
+          display_name_override: (userData.fullName || '').slice(0, 80),
+          preferences: { userInfo: userData },
+          change_summary: 'Updated d4t4.win profile details',
+        },
+      },
+      hubAuth?.csrfToken || '',
+    );
+    setSavingProfileHub(false);
+    if (!res.ok) {
+      showToast(`Could not save profile to profilehub.win (${res.error}).`, 'error');
+      return;
+    }
+    setProfileHubData((prev) => ({
+      ...(prev || {}),
+      ok: true,
+      configured: true,
+      reachable: true,
+      links: res.links || prev?.links || null,
+      userProfile: res.userProfile || prev?.userProfile || null,
+      siteUserProfile: res.siteUserProfile || prev?.siteUserProfile || null,
+    }));
+    addLog('profilehub.win', 'Profile Saved', 'Synced personal profile details to profilehub.win');
+    showToast('Saved profile to profilehub.win.', 'success');
+  };
+
+  const handleLoadProfileFromProfileHub = () => {
+    const remoteInfo = profileHubData?.siteUserProfile?.preferences?.userInfo;
+    if (!remoteInfo || typeof remoteInfo !== 'object') {
+      showToast('No saved d4t4.win profile details found on profilehub.win yet.', 'info');
+      return;
+    }
+    setUserData((prev) => ({ ...EMPTY_USER_DATA, ...prev, ...remoteInfo }));
+    showToast('Loaded profile details from profilehub.win.', 'success');
   };
 
   const handleBeforeSignOut = useCallback(() => {
@@ -1692,13 +1753,38 @@ const App = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Shield className={hubAuth?.authenticated ? 'text-emerald-400' : 'text-blue-400'} size={16} />
-                      <span className="text-xs font-bold text-white">Profile Hub Sync</span>
+                      <span className="text-xs font-bold text-white">profilehub.win Storage &amp; Sync</span>
                     </div>
                     <span className="text-[11px] text-slate-400">
-                      {hubAuth?.authenticated ? 'Connected to auth.aisecurity.win' : 'Not signed in'}
+                      {profileHubData?.reachable
+                        ? 'Synced with profilehub.win'
+                        : hubAuth?.authenticated
+                          ? 'Signed in via auth.aisecurity.win'
+                          : 'Not signed in'}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    {hubAuth?.authenticated && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={savingProfileHub}
+                          onClick={handleSaveProfileToProfileHub}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold"
+                        >
+                          {savingProfileHub ? 'Saving...' : 'Save Profile to profilehub.win'}
+                        </button>
+                        {profileHubData?.siteUserProfile?.preferences?.userInfo && (
+                          <button
+                            type="button"
+                            onClick={handleLoadProfileFromProfileHub}
+                            className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold"
+                          >
+                            Load from profilehub.win
+                          </button>
+                        )}
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => setAuthModalOpen(true)}
@@ -1723,13 +1809,31 @@ const App = () => {
                         Fill Name &amp; Email from Hub
                       </button>
                     )}
+                    <a
+                      href={profileHubData?.links?.hubHome || DEFAULT_PROFILE_HUB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <span>Open profilehub.win</span>
+                      <ExternalLink size={12} />
+                    </a>
+                    <a
+                      href={profileHubData?.links?.sitePage || `${DEFAULT_PROFILE_HUB_URL}/s/d4t4`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <span>d4t4 Site Profile</span>
+                      <ExternalLink size={12} />
+                    </a>
                   </div>
                 </div>
 
                 <div className="mt-6 p-4 bg-blue-950/30 rounded-xl border border-blue-500/20 flex gap-3">
                   <Shield className="text-blue-400 shrink-0 mt-0.5" size={18} />
                   <p className="text-xs text-blue-200 leading-relaxed">
-                    Data is scoped to your account in this browser&apos;s local storage and cleared on sign-out. Save an encrypted backup to auth.aisecurity.win to keep it across devices.
+                    Data is scoped to your account in this browser&apos;s local storage and cleared on sign-out. Website and user profiles, plus encrypted vault backups, are stored on profilehub.win (authenticated via auth.aisecurity.win).
                   </p>
                 </div>
               </div>
@@ -1987,6 +2091,7 @@ const App = () => {
         }}
         hubAuth={hubAuth}
         siteAccess={siteAccess}
+        profileHubData={profileHubData}
         authError={authError}
         onGetVaultSnapshot={getVaultSnapshot}
         onApplySyncedVault={applySyncedVault}

@@ -61,10 +61,12 @@ Push to `main` to trigger the connected Cloudflare Pages build (`databrokerremov
 | Name | Type | Value |
 | --- | --- | --- |
 | `AUTH_HUB` | Service binding | `login-profile-hub` (`AuthService` entrypoint) |
+| `PROFILE_HUB` | Service binding | `profilehub-win` (`ProfileHubService` entrypoint) |
 | `AICRM` | Service binding | `aicrm-web` (HMAC-signed `/api/integrations/d4t4/events` bridge) |
 | `CLEANSER` | Service binding | `d4t4-cleanser` (HMAC-signed `/internal/*` RPC bridge) |
 | `SESSION` | KV namespace | Dedicated session store (`d4t4-session`) |
 | `AUTH_HUB_ISSUER` | Plain text | `https://auth.aisecurity.win` |
+| `PROFILE_HUB_URL` | Plain text | `https://profilehub.win` |
 | `AUTH_HUB_SITE_SLUG` | Plain text | `d4t4` |
 | `AUTH_HUB_CLIENT_ID` | Plain text | `site_d4t4` |
 | `AUTH_HUB_CLIENT_SECRET` | Secret | OIDC client secret for `site_d4t4` (Pages-only; never shared with `d4t4-cleanser`) |
@@ -76,7 +78,8 @@ Pages Functions live under `functions/`:
 - `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout`
 - `GET /api/auth/me`
 - `GET /api/brokers` (requires authenticated session or Cloudflare Zero Trust; returns `brokers`, `categories`, `networks`, `universalOptOuts`, `catalogHealth`)
-- `GET / PUT /api/auth/config`, `POST /api/auth/config/restore`
+- `GET / PUT /api/auth/config`, `POST /api/auth/config/restore` (mirrors saved/restored snapshots directly to `profilehub.win`)
+- `GET / PUT /api/profile/me`, `GET / PUT /api/profile/site` (authenticated `profilehub.win` RPC endpoints for user profile, per-site `d4t4` preferences, and admin site-profile sync)
 - `GET /api/sites/access` (authenticated site memberships and staff-only AiCRM workspace link)
 - `GET /api/crm/status`, `POST /api/crm/intake`, `POST /api/crm/sync` (CSRF-protected HMAC bridge to `aicrm.win`)
 - `GET / POST /api/cleansing/runs`, `GET / POST /api/cleansing/receipts`, `GET /api/cleansing/health` (authenticated, CSRF-protected 2-step dispatch and verification receipt API)

@@ -15,8 +15,16 @@ import * as crmSyncRoute from '../functions/api/crm/sync.js';
 import * as cleansingRunsRoute from '../functions/api/cleansing/runs.js';
 import * as cleansingReceiptsRoute from '../functions/api/cleansing/receipts.js';
 import * as cleansingHealthRoute from '../functions/api/cleansing/health.js';
+import * as profileMeRoute from '../functions/api/profile/me.js';
+import * as profileSiteRoute from '../functions/api/profile/site.js';
 import * as apiCatchAllRoute from '../functions/api/[[path]].js';
 import { callCleanser, signInternalCleanserPayload } from '../functions/_lib/cleanserClient.js';
+import {
+  buildCanonicalD4t4SiteProfile,
+  buildProfileHubLinks,
+  resolveProfileHubUrl,
+  validateD4t4ProfilePatch,
+} from '../functions/_lib/profileHubClient.js';
 import { sendCrmEvent, signD4t4CrmPayload } from '../functions/_lib/crmClient.js';
 import {
   dispatchHubSiteEmail,
@@ -1150,4 +1158,334 @@ test('cleanserClient signs internal HMAC payloads and /api/cleansing/* routes en
   );
   assert.equal(healthGet.status, 200);
   assert.equal((await healthGet.json()).catalogHealth.total, 739);
+});
+
+test('profileHubClient validates patches and /api/profile/* routes enforce auth, CSRF, admin RBAC, and profilehub.win RPC sync', async () => {
+  assert.equal(resolveProfileHubUrl({}), 'https://profilehub.win');
+  assert.equal(resolveProfileHubUrl({ PROFILE_HUB_URL: 'https://profilehub.win/' }), 'https://profilehub.win');
+  assert.equal(resolveProfileHubUrl({ PROFILE_HUB_URL: 'http://evil.example' }), 'https://profilehub.win');
+
+  const links = buildProfileHubLinks('https://profilehub.win/', 'd4t4', 'Ada_01');
+  assert.deepEqual(links, {
+    hubHome: 'https://profilehub.win',
+    sitePage: 'https://profilehub.win/s/d4t4',
+    userPage: 'https://profilehub.win/u/ada_01',
+  });
+  assert.equal(buildProfileHubLinks('https://profilehub.win', 'd4t4', 'bad user!').userPage, null);
+
+  const canonical = buildCanonicalD4t4SiteProfile({ theme: { color_scheme: 'dark' }, settings: { keep: true } });
+  assert.equal(canonical.display_name, 'd4t4.win');
+  assert.deepEqual(canonical.theme, { color_scheme: 'dark' });
+  assert.deepEqual(canonical.settings, { keep: true });
+
+  assert.equal(validateD4t4ProfilePatch({}).ok, false);
+  assert.equal(validateD4t4ProfilePatch({ userProfile: { display_name: 'Ada', website: 'javascript:alert(1)' } }).ok, false);
+  assert.equal(validateD4t4ProfilePatch({ userProfile: { display_name: 'Ada', username: 'bad name' } }).ok, false);
+  const protoPayload = JSON.parse('{"userProfile":{"display_name":"Ada"},"__proto__":{"polluted":true}}');
+  assert.equal(validateD4t4ProfilePatch(protoPayload).ok, false);
+  assert.equal(
+    validateD4t4ProfilePatch({
+      userProfile: { display_name: 'Ada', username: 'ada_01', website: 'https://example.com', is_public: false },
+      siteUserProfile: { display_name_override: 'Ada Lovelace', preferences: { userInfo: { fullName: 'Ada Lovelace', email: 'ada@example.com' } } },
+    }).ok,
+    true,
+  );
+
+  // Disallowed methods
+  assert.equal(profileMeRoute.onRequest({ request: new Request('https://d4t4.win/api/profile/me', { method: 'POST' }), env: {} }).status, 405);
+  assert.equal(profileSiteRoute.onRequest({ request: new Request('https://d4t4.win/api/profile/site', { method: 'DELETE' }), env: {} }).status, 405);
+
+  const siteUsers = new Map();
+  const userProfiles = new Map();
+  const siteProfiles = new Map([
+    ['d4t4', { slug: 'd4t4', display_name: 'd4t4.win', tagline: 'Old', domains: ['d4t4.win'], version: 1, settings: { secret_cfg: true }, is_public: true, is_active: true }],
+  ]);
+
+  const mockEnv = {
+    PROFILE_HUB_URL: 'https://profilehub.win',
+    AUTH_HUB_ISSUER: 'https://auth.aisecurity.win',
+    AUTH_HUB_SITE_SLUG: 'd4t4',
+    AUTH_HUB_CLIENT_ID: 'site_d4t4',
+    AUTH_HUB_CLIENT_SECRET: 'secret',
+    SESSION: {
+      async get() { return null; },
+      async put() {},
+      async delete() {},
+    },
+    AUTH_HUB: {
+      async verifyRequest({ cfAccessJwt }) {
+        if (cfAccessJwt === 'zt_member') {
+          return {
+            authenticated: true,
+            principalType: 'user',
+            user: { id: 'usr_mem', email: 'mem@example.com', emailVerified: true, isAdmin: false },
+            profile: { displayName: 'Member One', username: 'mem_one' },
+            siteRole: 'member',
+            groups: [],
+            amr: ['pwd', 'otp'],
+          };
+        }
+        if (cfAccessJwt === 'zt_admin') {
+          return {
+            authenticated: true,
+            principalType: 'user',
+            user: { id: 'usr_adm', email: 'adm@example.com', emailVerified: true, isAdmin: true },
+            profile: { displayName: 'Admin One', username: 'adm_one' },
+            siteRole: 'admin',
+            groups: [],
+            amr: ['pwd', 'otp'],
+          };
+        }
+        if (cfAccessJwt === 'zt_taken') {
+          return {
+            authenticated: true,
+            principalType: 'user',
+            user: { id: 'usr_taken', email: 't@example.com', emailVerified: true, isAdmin: false },
+            groups: [],
+            amr: ['pwd', 'otp'],
+          };
+        }
+        return { authenticated: false, principalType: 'anonymous', groups: [] };
+      },
+    },
+    PROFILE_HUB: {
+      async getSiteProfile(slug) { return siteProfiles.get(slug) || null; },
+      async putSiteProfile(slug, input) {
+        const next = { slug, ...input, version: (siteProfiles.get(slug)?.version || 0) + 1 };
+        siteProfiles.set(slug, next);
+        return next;
+      },
+      async getUserProfile(userId) { return userProfiles.get(userId) || null; },
+      async putUserProfile(userId, input) {
+        if (input.username === 'taken_name') throw new Error('username_taken');
+        const next = { user_id: userId, ...input, version: (userProfiles.get(userId)?.version || 0) + 1 };
+        userProfiles.set(userId, next);
+        return next;
+      },
+      async getSiteUserProfile(slug, userId) { return siteUsers.get(`${slug}:${userId}`) || null; },
+      async putSiteUserProfile(slug, userId, input) {
+        const next = { slug, user_id: userId, ...input, version: (siteUsers.get(`${slug}:${userId}`)?.version || 0) + 1 };
+        siteUsers.set(`${slug}:${userId}`, next);
+        return next;
+      },
+    },
+  };
+
+  // Unauthenticated fails closed
+  assert.equal((await profileMeRoute.handleGetProfileMe(new Request('https://d4t4.win/api/profile/me'), mockEnv)).status, 401);
+  assert.equal((await profileMeRoute.handlePutProfileMe(new Request('https://d4t4.win/api/profile/me', { method: 'PUT' }), mockEnv)).status, 401);
+  assert.equal((await profileSiteRoute.handleGetProfileSite(new Request('https://d4t4.win/api/profile/site'), mockEnv)).status, 401);
+  assert.equal((await profileSiteRoute.handlePutProfileSite(new Request('https://d4t4.win/api/profile/site', { method: 'PUT' }), mockEnv)).status, 401);
+
+  // Authenticated GET auto-provisions siteUserProfile & private userProfile on profilehub.win and strips site settings
+  const meGet = await profileMeRoute.handleGetProfileMe(
+    new Request('https://d4t4.win/api/profile/me', { headers: { 'Cf-Access-Jwt-Assertion': 'zt_member' } }),
+    mockEnv,
+  );
+  assert.equal(meGet.status, 200);
+  assert.equal(meGet.headers.get('Cache-Control'), 'private, no-store');
+  const meBody = await meGet.json();
+  assert.equal(meBody.source, 'profilehub.win');
+  assert.equal(meBody.configured, true);
+  assert.equal(meBody.reachable, true);
+  assert.equal(meBody.userProfile.user_id, 'usr_mem');
+  assert.equal(meBody.siteUserProfile.slug, 'd4t4');
+  assert.deepEqual(meBody.siteProfile.settings, {});
+
+  // Missing CSRF fails closed with 403
+  assert.equal(
+    (await profileMeRoute.handlePutProfileMe(
+      new Request('https://d4t4.win/api/profile/me', {
+        method: 'PUT',
+        headers: { 'Cf-Access-Jwt-Assertion': 'zt_member', Origin: 'https://d4t4.win', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userProfile: { display_name: 'Member One' } }),
+      }),
+      mockEnv,
+    )).status,
+    403,
+  );
+
+  // Seed existing progress preferences, then PUT userInfo merges without wiping progress
+  siteUsers.set('d4t4:usr_mem', { slug: 'd4t4', user_id: 'usr_mem', role: 'member', preferences: { progress: { spokeo: 'done' } }, version: 1 });
+  const csrf = 'p'.repeat(40);
+  const mePut = await profileMeRoute.handlePutProfileMe(
+    new Request('https://d4t4.win/api/profile/me', {
+      method: 'PUT',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_member',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrf}`,
+        'X-CSRF-Token': csrf,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        siteUserProfile: {
+          display_name_override: 'Ada L.',
+          preferences: { userInfo: { fullName: 'Ada Lovelace', email: 'ada@example.com' } },
+        },
+      }),
+    }),
+    mockEnv,
+  );
+  assert.equal(mePut.status, 200);
+  const putBody = await mePut.json();
+  assert.deepEqual(putBody.siteUserProfile.preferences.progress, { spokeo: 'done' });
+  assert.equal(putBody.siteUserProfile.preferences.userInfo.fullName, 'Ada Lovelace');
+
+  // Username taken maps to 409
+  const takenRes = await profileMeRoute.handlePutProfileMe(
+    new Request('https://d4t4.win/api/profile/me', {
+      method: 'PUT',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_taken',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrf}`,
+        'X-CSRF-Token': csrf,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ userProfile: { display_name: 'Taken', username: 'taken_name' } }),
+    }),
+    mockEnv,
+  );
+  assert.equal(takenRes.status, 409);
+
+  // Unbound PROFILE_HUB fails closed with 503 on PUT
+  const unboundRes = await profileMeRoute.handlePutProfileMe(
+    new Request('https://d4t4.win/api/profile/me', {
+      method: 'PUT',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_member',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrf}`,
+        'X-CSRF-Token': csrf,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ userProfile: { display_name: 'Ada' } }),
+    }),
+    { ...mockEnv, PROFILE_HUB: undefined },
+  );
+  assert.equal(unboundRes.status, 503);
+
+  // Non-admin cannot sync site profile (403); admin can (200)
+  assert.equal(
+    (await profileSiteRoute.handlePutProfileSite(
+      new Request('https://d4t4.win/api/profile/site', {
+        method: 'PUT',
+        headers: {
+          'Cf-Access-Jwt-Assertion': 'zt_member',
+          Origin: 'https://d4t4.win',
+          Cookie: `__Host-d4t4-csrf=${csrf}`,
+          'X-CSRF-Token': csrf,
+        },
+      }),
+      mockEnv,
+    )).status,
+    403,
+  );
+  const sitePut = await profileSiteRoute.handlePutProfileSite(
+    new Request('https://d4t4.win/api/profile/site', {
+      method: 'PUT',
+      headers: {
+        'Cf-Access-Jwt-Assertion': 'zt_admin',
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-csrf=${csrf}`,
+        'X-CSRF-Token': csrf,
+      },
+    }),
+    mockEnv,
+  );
+  assert.equal(sitePut.status, 200);
+  const siteBody = await sitePut.json();
+  assert.equal(siteBody.synced, true);
+  assert.equal(siteProfiles.get('d4t4').display_name, 'd4t4.win');
+});
+
+test('PUT /api/auth/config mirrors saved vault snapshots directly to profilehub.win', async () => {
+  const mirrored = [];
+  const sessionToken = 's'.repeat(40);
+  const csrf = 'c'.repeat(40);
+  const env = {
+    AUTH_HUB_ISSUER: 'https://auth.aisecurity.win',
+    AUTH_HUB_SITE_SLUG: 'd4t4',
+    AUTH_HUB_CLIENT_ID: 'site_d4t4',
+    AUTH_HUB_CLIENT_SECRET: 'secret',
+    SESSION_ENC_KEY: Buffer.alloc(32, 7).toString('base64url'),
+    PROFILE_HUB_URL: 'https://profilehub.win',
+    SESSION: {
+      async get() { return null; },
+      async put() {},
+      async delete() {},
+    },
+    AUTH_HUB: {
+      async verifyRequest() {
+        return {
+          authenticated: true,
+          principalType: 'user',
+          user: { id: 'usr_mirror', email: 'm@example.com', emailVerified: true, isAdmin: false },
+          profile: { displayName: 'Mirror User', username: 'mirror_u' },
+          siteRole: 'member',
+          groups: [],
+          amr: ['pwd', 'otp'],
+        };
+      },
+    },
+    PROFILE_HUB: {
+      async getSiteProfile() { return null; },
+      async getUserProfile() { return null; },
+      async putUserProfile(userId, input) {
+        mirrored.push({ kind: 'user', userId, input });
+        return { user_id: userId, ...input, version: 1 };
+      },
+      async getSiteUserProfile() { return null; },
+      async putSiteUserProfile(slug, userId, input) {
+        mirrored.push({ kind: 'site_user', slug, userId, input });
+        return { slug, user_id: userId, ...input, version: 1 };
+      },
+    },
+  };
+
+  // Use zero-trust check via handlePutConfigWithMirror with a valid encrypted KV session
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', Buffer.alloc(32, 7), { name: 'AES-GCM' }, false, ['encrypt']);
+  const kvKeyHash = Buffer.from(await crypto.subtle.digest('SHA-256', enc.encode(sessionToken))).toString('hex');
+  const kvKey = `hub:sess:${kvKeyHash}`;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const payload = JSON.stringify({
+    accessToken: 'at_valid',
+    createdAt: new Date().toISOString(),
+    loginAt: new Date().toISOString(),
+  });
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(kvKey) }, key, enc.encode(payload));
+  const sealed = `v1.${Buffer.from(iv).toString('base64url')}.${Buffer.from(ct).toString('base64url')}`;
+  env.SESSION.get = async (k) => (k === kvKey ? sealed : null);
+
+  const fetchImpl = async () =>
+    new Response(JSON.stringify({
+      ok: true,
+      version: 2,
+      archivedVersion: 1,
+      sha256: 'abc123',
+      changeSummary: 'Saved backup',
+      updatedAt: new Date().toISOString(),
+      settings: { userInfo: { fullName: 'Mirror User', email: 'm@example.com' }, progress: { spokeo: 'done' } },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  const res = await configRoute.handlePutConfigWithMirror(
+    new Request('https://d4t4.win/api/auth/config', {
+      method: 'PUT',
+      headers: {
+        Origin: 'https://d4t4.win',
+        Cookie: `__Host-d4t4-hub=${sessionToken}; __Host-d4t4-csrf=${csrf}`,
+        'X-CSRF-Token': csrf,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ settings: { userInfo: { fullName: 'Mirror User', email: 'm@example.com' }, progress: { spokeo: 'done' } } }),
+    }),
+    env,
+    undefined,
+    { fetchImpl },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(mirrored.some((m) => m.kind === 'site_user' && m.slug === 'd4t4' && m.userId === 'usr_mirror'), true);
+  assert.equal(mirrored.some((m) => m.kind === 'user' && m.userId === 'usr_mirror'), true);
 });
