@@ -5,6 +5,8 @@ import {
   fetchSyncedConfig,
   getHubLoginUrl,
   getHubRegisterUrl,
+  getProfileHubSiteUrl,
+  getProfileHubUserUrl,
   restoreSyncedConfig,
   saveSyncedConfig,
   signOutFromHub,
@@ -74,6 +76,11 @@ export function useProfileHubSync({
   }, [open, canSyncCloud, loadConfig, onClose]);
 
   const hubBase = (hubAuth?.hubBaseUrl || 'https://auth.aisecurity.win').replace(/\/+$/, '');
+  const profileHubBase = (hubAuth?.profileHubUrl || 'https://profilehub.win').replace(/\/+$/, '');
+  const siteProfile = hubAuth?.siteProfile || null;
+  const profileHubSiteUrl =
+    siteProfile?.profile_url || getProfileHubSiteUrl(profileHubBase, hubAuth?.siteSlug);
+  const profileHubUserUrl = getProfileHubUserUrl(profileHubBase, hubAuth?.profile?.username);
   const registerUrl = getHubRegisterUrl(hubBase, hubAuth?.siteSlug);
   const returnPath =
     typeof window !== 'undefined'
@@ -181,6 +188,10 @@ export function useProfileHubSync({
     loginUrl,
     registerUrl,
     hubBase,
+    profileHubBase,
+    profileHubSiteUrl,
+    profileHubUserUrl,
+    siteProfile,
     errorMessage,
   };
 }

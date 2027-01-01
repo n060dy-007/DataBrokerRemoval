@@ -11,8 +11,10 @@ const MAX_CONFIG_BODY_BYTES = 48 * 1024;
 const MAX_UPSTREAM_JSON_BYTES = 128 * 1024;
 const MAX_JSON_DEPTH = 16;
 const SESSION_ENVELOPE_VERSION = 'v1';
+const FLOW_ENVELOPE_VERSION = 'f1';
 const CSRF_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DEFAULT_PROFILE_HUB_URL = 'https://profilehub.win';
 const DEFAULT_SCOPES = 'openid profile email groups sites offline_access';
 const PRIMARY_FACTOR_AMR = new Set(['pwd', 'google', 'cf_access', 'email_otp', 'kba']);
 const POSSESSION_FACTOR_AMR = new Set([
@@ -533,6 +535,65 @@ async function openSession(env, kvKey, raw) {
   return null;
 }
 
+async function sealFlow(env, cookieName, obj) {
+  const key = await getSessionCryptoKey(env);
+  if (!key) throw new Error('SESSION_ENC_KEY is missing or invalid.');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = enc.encode(`hub:flow:${cookieName}`);
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad },
+    key,
+    enc.encode(JSON.stringify(obj)),
+  );
+  return `${FLOW_ENVELOPE_VERSION}.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(ct))}`;
+}
+
+async function openFlow(env, cookieName, raw, nowMs = Date.now()) {
+  if (typeof raw !== 'string') return null;
+  const parts = raw.split('.');
+  if (parts.length !== 3 || parts[0] !== FLOW_ENVELOPE_VERSION) return null;
+  let iv;
+  let ct;
+  try {
+    iv = base64UrlToBytes(parts[1]);
+    if (iv.byteLength !== 12) return null;
+    ct = base64UrlToBytes(parts[2]);
+  } catch (err) {
+    return err ? null : null;
+  }
+  const aad = enc.encode(`hub:flow:${cookieName}`);
+  const keyRaws = [env?.SESSION_ENC_KEY, env?.SESSION_ENC_KEY_SECONDARY];
+  for (let i = 0; i < keyRaws.length; i += 1) {
+    const key = await getSessionCryptoKeyForRaw(keyRaws[i]);
+    if (!key) continue;
+    try {
+      const pt = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: aad },
+        key,
+        ct,
+      );
+      const parsed = JSON.parse(dec.decode(new Uint8Array(pt)));
+      if (
+        !isPlainObject(parsed) ||
+        typeof parsed.state !== 'string' ||
+        typeof parsed.verifier !== 'string' ||
+        typeof parsed.nonce !== 'string' ||
+        typeof parsed.next !== 'string' ||
+        typeof parsed.jti !== 'string' ||
+        typeof parsed.exp !== 'number' ||
+        !Number.isFinite(parsed.exp) ||
+        parsed.exp <= nowMs
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch (err) {
+      if (err) continue;
+    }
+  }
+  return null;
+}
+
 async function fetchJwksKeys(issuer, opts = {}) {
   if (Array.isArray(opts.jwksKeys)) {
     return opts.jwksKeys;
@@ -563,6 +624,48 @@ async function fetchJwksKeys(issuer, opts = {}) {
   return keys;
 }
 
+const ALLOWED_ID_TOKEN_ALGS = new Set(['RS256', 'ES384', 'ES512']);
+
+function matchJwkForAlg(k, alg, kid) {
+  if (!k || (kid && k.kid && k.kid !== kid)) return false;
+  if (k.use && k.use !== 'sig') return false;
+  if (k.alg && k.alg !== alg) return false;
+  if (alg === 'RS256') return k.kty === 'RSA' && Boolean(k.n && k.e);
+  if (alg === 'ES384') return k.kty === 'EC' && k.crv === 'P-384' && Boolean(k.x && k.y);
+  if (alg === 'ES512') return k.kty === 'EC' && k.crv === 'P-521' && Boolean(k.x && k.y);
+  return false;
+}
+
+async function verifyJwtSignature(alg, candidate, signedBytes, sigBytes) {
+  if (alg === 'RS256') {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'RSA', n: candidate.n, e: candidate.e, alg: 'RS256', ext: true },
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sigBytes, signedBytes);
+  }
+  const namedCurve = alg === 'ES384' ? 'P-384' : 'P-521';
+  const hash = alg === 'ES384' ? 'SHA-384' : 'SHA-512';
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    { kty: 'EC', crv: namedCurve, x: candidate.x, y: candidate.y, ext: true },
+    { name: 'ECDSA', namedCurve },
+    false,
+    ['verify'],
+  );
+  return crypto.subtle.verify({ name: 'ECDSA', hash }, key, sigBytes, signedBytes);
+}
+
+async function expectedAtHashForAlg(accessToken, alg) {
+  const hashName = alg === 'ES384' ? 'SHA-384' : alg === 'ES512' ? 'SHA-512' : 'SHA-256';
+  const sliceLen = alg === 'ES384' ? 24 : alg === 'ES512' ? 32 : 16;
+  const digest = new Uint8Array(await crypto.subtle.digest(hashName, enc.encode(accessToken)));
+  return bytesToBase64Url(digest.subarray(0, sliceLen));
+}
+
 export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
   if (!idToken || typeof idToken !== 'string') return { ok: false, error: 'missing_id_token' };
   const parts = idToken.split('.');
@@ -579,7 +682,7 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
 
   if (
     !header ||
-    header.alg !== 'RS256' ||
+    !ALLOWED_ID_TOKEN_ALGS.has(header.alg) ||
     header.typ === 'site-config+jwt' ||
     !payload ||
     typeof payload !== 'object' ||
@@ -595,15 +698,7 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
     return { ok: false, error: err ? 'jwks_unavailable' : 'jwks_unavailable' };
   }
 
-  const filterKeys = (list) =>
-    list.filter(
-      (k) =>
-        k &&
-        k.kty === 'RSA' &&
-        k.n &&
-        k.e &&
-        (!header.kid || !k.kid || k.kid === header.kid),
-    );
+  const filterKeys = (list) => list.filter((k) => matchJwkForAlg(k, header.alg, header.kid));
   let candidates = filterKeys(keys);
   if (candidates.length === 0 && header.kid && !Array.isArray(opts.jwksKeys)) {
     try {
@@ -620,15 +715,7 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
   let verified = false;
   for (let i = 0; i < candidates.length; i += 1) {
     try {
-      const pubJwk = { kty: candidates[i].kty, n: candidates[i].n, e: candidates[i].e };
-      const key = await crypto.subtle.importKey(
-        'jwk',
-        pubJwk,
-        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-        false,
-        ['verify'],
-      );
-      if (await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sigBytes, signedBytes)) {
+      if (await verifyJwtSignature(header.alg, candidates[i], signedBytes, sigBytes)) {
         verified = true;
         break;
       }
@@ -661,16 +748,128 @@ export async function verifyIdTokenRs256(idToken, expected, opts = {}) {
     return { ok: false, error: 'nonce_mismatch' };
   }
   if (typeof payload.at_hash === 'string' && expected.accessToken) {
-    const digest = new Uint8Array(
-      await crypto.subtle.digest('SHA-256', enc.encode(expected.accessToken)),
-    );
-    const expectedAtHash = bytesToBase64Url(digest.subarray(0, 16));
+    const expectedAtHash = await expectedAtHashForAlg(expected.accessToken, header.alg);
     if (!(await safeEqual(payload.at_hash, expectedAtHash))) {
       return { ok: false, error: 'at_hash_mismatch' };
     }
   }
   return { ok: true, payload };
 }
+
+export const BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+const bclJtiSeen = new Map();
+
+function pruneBclJtiSeen(nowMs) {
+  if (bclJtiSeen.size < 256) return;
+  for (const [k, exp] of bclJtiSeen.entries()) {
+    if (exp <= nowMs) bclJtiSeen.delete(k);
+  }
+  while (bclJtiSeen.size > 512) {
+    const oldest = bclJtiSeen.keys().next().value;
+    if (!oldest) break;
+    bclJtiSeen.delete(oldest);
+  }
+}
+
+export async function verifyBackchannelLogoutToken(logoutToken, expected, opts = {}) {
+  if (!logoutToken || typeof logoutToken !== 'string') return { ok: false, error: 'missing_logout_token' };
+  const parts = logoutToken.split('.');
+  if (parts.length !== 3) return { ok: false, error: 'malformed_logout_token' };
+
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(dec.decode(base64UrlToBytes(parts[0])));
+    payload = JSON.parse(dec.decode(base64UrlToBytes(parts[1])));
+  } catch (err) {
+    return { ok: false, error: err ? 'malformed_logout_token' : 'malformed_logout_token' };
+  }
+
+  if (
+    !header ||
+    !ALLOWED_ID_TOKEN_ALGS.has(header.alg) ||
+    header.typ === 'site-config+jwt' ||
+    !payload ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload) ||
+    payload.token_use === 'access'
+  ) {
+    return { ok: false, error: 'invalid_token_type' };
+  }
+
+  let keys;
+  try {
+    keys = await fetchJwksKeys(expected.issuer, opts);
+  } catch (err) {
+    return { ok: false, error: err ? 'jwks_unavailable' : 'jwks_unavailable' };
+  }
+
+  const filterKeys = (list) => list.filter((k) => matchJwkForAlg(k, header.alg, header.kid));
+  let candidates = filterKeys(keys);
+  if (candidates.length === 0 && header.kid && !Array.isArray(opts.jwksKeys)) {
+    try {
+      keys = await fetchJwksKeys(expected.issuer, { ...opts, forceRefresh: true });
+      candidates = filterKeys(keys);
+    } catch (err) {
+      return { ok: false, error: err ? 'jwks_unavailable' : 'jwks_unavailable' };
+    }
+  }
+  if (candidates.length === 0) return { ok: false, error: 'signing_key_not_found' };
+
+  const signedBytes = enc.encode(`${parts[0]}.${parts[1]}`);
+  let sigBytes;
+  try {
+    sigBytes = base64UrlToBytes(parts[2]);
+  } catch (err) {
+    return { ok: false, error: err ? 'malformed_signature' : 'malformed_signature' };
+  }
+  let verified = false;
+  for (let i = 0; i < candidates.length; i += 1) {
+    try {
+      if (await verifyJwtSignature(header.alg, candidates[i], signedBytes, sigBytes)) {
+        verified = true;
+        break;
+      }
+    } catch (err) {
+      if (err) continue;
+    }
+  }
+  if (!verified) return { ok: false, error: 'bad_signature' };
+
+  const audOk =
+    payload.aud === expected.clientId ||
+    (Array.isArray(payload.aud) && payload.aud.includes(expected.clientId));
+  const nowSec = Math.floor((opts.nowMs || Date.now()) / 1000);
+  if (payload.iss !== expected.issuer || !audOk) {
+    return { ok: false, error: 'issuer_or_aud_mismatch' };
+  }
+  if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== expected.clientId) {
+    return { ok: false, error: 'azp_mismatch' };
+  }
+  if (typeof payload.nbf === 'number' && Number.isFinite(payload.nbf) && payload.nbf - 10 > nowSec) {
+    return { ok: false, error: 'token_not_yet_valid' };
+  }
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp + 10 < nowSec) {
+    return { ok: false, error: 'token_expired' };
+  }
+  if (payload.nonce !== undefined) {
+    return { ok: false, error: 'nonce_not_allowed' };
+  }
+  const ev = payload.events && typeof payload.events === 'object' && !Array.isArray(payload.events)
+    ? payload.events[BACKCHANNEL_LOGOUT_EVENT]
+    : null;
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) {
+    return { ok: false, error: 'missing_logout_event' };
+  }
+  const sub = typeof payload.sub === 'string' && payload.sub.trim() ? payload.sub.trim() : null;
+  const sid = typeof payload.sid === 'string' && payload.sid.trim() ? payload.sid.trim() : null;
+  if (!sub && !sid) return { ok: false, error: 'missing_sub_or_sid' };
+  const jti = typeof payload.jti === 'string' && payload.jti.trim() ? payload.jti.trim() : null;
+  if (!jti) return { ok: false, error: 'missing_jti' };
+  return { ok: true, payload, sub, sid, jti };
+}
+
+export const verifyIdToken = verifyIdTokenRs256;
 
 function anonymousDecision(reason = 'unauthenticated') {
   return {
@@ -910,6 +1109,121 @@ function hubConfigClient(env, accessToken, siteSlug, opts = {}) {
   };
 }
 
+function sanitizeProfileHttpsUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500 || /[\r\n]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
+    return parsed.href;
+  } catch (err) {
+    return err ? '' : '';
+  }
+}
+
+function sanitizeProfileText(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+function sanitizeProfileLinks(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < Math.min(raw.length, 12); i += 1) {
+    const item = raw[i];
+    if (!isPlainObject(item)) continue;
+    const label = sanitizeProfileText(item.label, 60);
+    const url = sanitizeProfileHttpsUrl(item.url);
+    if (label && url) out.push({ label, url });
+  }
+  return out;
+}
+
+export function sanitizePublicSiteProfile(raw, baseUrl = DEFAULT_PROFILE_HUB_URL) {
+  if (!isPlainObject(raw)) return null;
+  if (Object.is(raw.is_public, false) || Object.is(raw.is_active, false)) return null;
+  const slug = typeof raw.slug === 'string' ? raw.slug.trim().toLowerCase() : '';
+  if (!/^[a-z0-9][a-z0-9-]{0,48}$/.test(slug)) return null;
+  const displayName = sanitizeProfileText(raw.display_name, 80);
+  if (!displayName) return null;
+  const cleanBase = normalizeIssuer(baseUrl, false) || DEFAULT_PROFILE_HUB_URL;
+  const version =
+    typeof raw.version === 'number' && Number.isFinite(raw.version) ? Math.max(0, Math.floor(raw.version)) : 0;
+  const updatedAt =
+    typeof raw.updated_at === 'number' && Number.isFinite(raw.updated_at) ? Math.max(0, Math.floor(raw.updated_at)) : 0;
+  const hasLogo = Boolean(raw.has_logo);
+  const logoUrl = hasLogo
+    ? sanitizeProfileHttpsUrl(raw.logo_url) ||
+      `${cleanBase}/api/v1/sites/${encodeURIComponent(slug)}/logo${updatedAt ? `?v=${updatedAt}` : ''}`
+    : null;
+  const profileUrl = sanitizeProfileHttpsUrl(raw.profile_url) || `${cleanBase}/s/${encodeURIComponent(slug)}`;
+  const domains = Array.isArray(raw.domains)
+    ? raw.domains
+        .filter((d) => typeof d === 'string')
+        .map((d) => sanitizeProfileText(d, 120).toLowerCase())
+        .filter(Boolean)
+        .slice(0, 20)
+    : [];
+  const safeTheme = isPlainObject(raw.theme) ? raw.theme : {};
+  return {
+    slug,
+    display_name: displayName,
+    tagline: sanitizeProfileText(raw.tagline, 140),
+    description: sanitizeProfileText(raw.description, 600),
+    domains,
+    theme: safeTheme,
+    support_email: sanitizeProfileText(raw.support_email, 160),
+    privacy_url: sanitizeProfileHttpsUrl(raw.privacy_url),
+    terms_url: sanitizeProfileHttpsUrl(raw.terms_url),
+    links: sanitizeProfileLinks(raw.links),
+    has_logo: hasLogo,
+    logo_url: logoUrl,
+    profile_url: profileUrl,
+    version,
+    updated_at: updatedAt,
+  };
+}
+
+export async function fetchPublicSiteProfile(env, siteSlug, opts = {}) {
+  const isDev = Boolean(opts.isDev);
+  const slug = String(siteSlug || '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,48}$/.test(slug)) return null;
+  const profileHubUrl = normalizeIssuer(env?.PROFILE_HUB_URL, isDev) || DEFAULT_PROFILE_HUB_URL;
+  if (env?.PROFILE_HUB) {
+    try {
+      if (typeof env.PROFILE_HUB.getPublicSiteProfile === 'function') {
+        const res = await env.PROFILE_HUB.getPublicSiteProfile(slug);
+        const sanitized = sanitizePublicSiteProfile(res, profileHubUrl);
+        if (sanitized) return sanitized;
+      } else if (typeof env.PROFILE_HUB.getSiteProfile === 'function') {
+        const res = await env.PROFILE_HUB.getSiteProfile(slug);
+        const sanitized = sanitizePublicSiteProfile(res, profileHubUrl);
+        if (sanitized) return sanitized;
+      }
+    } catch (err) {
+      if (err) {
+        // Fall through to bounded HTTPS fetch when RPC is unavailable.
+      }
+    }
+  }
+  try {
+    const res = await safeHubFetch(`${profileHubUrl}/api/v1/sites/${encodeURIComponent(slug)}/profile`, {
+      method: 'GET',
+      isDev,
+      fetchImpl: opts.fetchImpl,
+      timeoutMs: opts.timeoutMs || 1500,
+      headers: { Accept: 'application/json' },
+      cf: { cacheTtl: 120, cacheEverything: true },
+    });
+    if (!res.ok) return null;
+    const data = await readBoundedJson(res, 32 * 1024);
+    return sanitizePublicSiteProfile(data?.site, profileHubUrl);
+  } catch (err) {
+    return err ? null : null;
+  }
+}
+
 export function createHubAuth(site) {
   const defaultSiteSlug = String(site?.siteSlug || '').trim();
   const cookiePrefix = String(site?.cookiePrefix || defaultSiteSlug).trim();
@@ -1038,13 +1352,18 @@ export function createHubAuth(site) {
     const state = randomBase64Url(24);
     const verifier = randomBase64Url(32);
     const nonce = randomBase64Url(24);
+    const jti = randomBase64Url(16);
     const challenge = await sha256Base64Url(verifier);
-    const flowCookie = buildCookieHeader(
-      cookieNames(isDev).flow,
-      JSON.stringify({ state, verifier, nonce, next }),
-      FLOW_TTL_SECONDS,
-      isDev,
-    );
+    const flowCookieName = cookieNames(isDev).flow;
+    const sealedFlow = await sealFlow(env, flowCookieName, {
+      state,
+      verifier,
+      nonce,
+      next,
+      jti,
+      exp: nowMs + FLOW_TTL_SECONDS * 1000,
+    });
+    const flowCookie = buildCookieHeader(flowCookieName, sealedFlow, FLOW_TTL_SECONDS, isDev);
 
     try {
       const parRes = await safeHubFetch(`${issuer}/oauth2/par`, {
@@ -1104,16 +1423,15 @@ export function createHubAuth(site) {
       return redirectResponse(request, 303, '/?auth_error=missing_state', [clearFlow]);
     }
 
-    let flow;
-    try {
-      flow = JSON.parse(rawFlow);
-    } catch (err) {
-      return redirectResponse(request, 303, err ? '/?auth_error=invalid_state' : '/', [clearFlow]);
+    const nowMs = opts.nowMs || Date.now();
+    const flow = await openFlow(env, names.flow, rawFlow, nowMs);
+    if (!flow) {
+      return redirectResponse(request, 303, '/?auth_error=invalid_state', [clearFlow]);
     }
 
     const code = reqUrl.searchParams.get('code') || '';
     const state = reqUrl.searchParams.get('state') || '';
-    if (!code || !state || typeof flow?.state !== 'string' || !(await safeEqual(state, flow.state))) {
+    if (!code || !state || !(await safeEqual(state, flow.state))) {
       return redirectResponse(request, 303, '/?auth_error=invalid_state', [clearFlow]);
     }
 
@@ -1127,6 +1445,12 @@ export function createHubAuth(site) {
     if (!issuer || !clientId || !clientSecret || !env.SESSION || !hasValidSessionEncKey(env)) {
       return redirectResponse(request, 303, '/?auth_error=unconfigured', [clearFlow]);
     }
+
+    const usedKey = `hub:flow:used:${await sha256Hex(flow.jti)}`;
+    if (await env.SESSION.get(usedKey).catch(() => null)) {
+      return redirectResponse(request, 303, '/?auth_error=invalid_state', [clearFlow]);
+    }
+    await env.SESSION.put(usedKey, '1', { expirationTtl: FLOW_TTL_SECONDS }).catch(() => undefined);
 
     const redirectUri = new URL('/auth/callback', reqUrl.origin).toString();
     let tokens;
@@ -1195,6 +1519,7 @@ export function createHubAuth(site) {
     const sealed = await sealSession(env, kvKey, {
       accessToken: tokens.access_token,
       refreshToken: typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined,
+      idToken: tokens.id_token,
       createdAt: nowIso,
       loginAt: nowIso,
     });
@@ -1256,21 +1581,67 @@ export function createHubAuth(site) {
     const loginAtMs = Date.parse(loginAtIso);
     if (Number.isFinite(loginAtMs) && nowMs - loginAtMs > MAX_SESSION_ABS_MS) {
       await deleteKv(env.SESSION, kvKey);
-      return { decision: anonymous('session_expired'), via: 'none', accessToken: null, clearCookie: true };
+      return { decision: anonymousDecision('session_expired'), via: 'none', accessToken: null, clearCookie: true };
     }
 
-    let decision = await verifyAccessToken(env, stored.accessToken, ip, {
-      isDev,
-      fetchImpl: opts.fetchImpl,
-    });
-    if (decision.authenticated) {
-      return { decision, via: 'hub_session', accessToken: stored.accessToken, clearCookie: false };
+    const peekExp = (jwt) => {
+      if (typeof jwt !== 'string') return null;
+      const parts = jwt.split('.');
+      if (parts.length !== 3) return null;
+      try {
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded));
+        return typeof payload?.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp : null;
+      } catch {
+        return null;
+      }
+    };
+    const tokenExp = peekExp(stored.accessToken);
+    const nowSec = Math.floor(nowMs / 1000);
+    const needsProactiveRefresh = Boolean(stored.refreshToken && tokenExp !== null && tokenExp - nowSec < 300);
+
+    let decision = anonymousDecision('session_invalid');
+    if (!needsProactiveRefresh) {
+      decision = await verifyAccessToken(env, stored.accessToken, ip, {
+        isDev,
+        fetchImpl: opts.fetchImpl,
+      });
+      if (decision.authenticated) {
+        return { decision, via: 'hub_session', accessToken: stored.accessToken, clearCookie: false };
+      }
     }
 
     const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
     const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
     const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
     if (stored.refreshToken && issuer && clientId && clientSecret && hasValidSessionEncKey(env)) {
+      const dedupeKey = `hub:refres:${await sha256Hex(stored.refreshToken)}`;
+      const applyCachedRefresh = async () => {
+        const cachedRaw = await env.SESSION.get(dedupeKey).catch(() => null);
+        if (!cachedRaw) return null;
+        const cached = await openSession(env, dedupeKey, cachedRaw);
+        if (!cached || typeof cached.accessToken !== 'string') return null;
+        const resealed = await sealSession(env, kvKey, {
+          accessToken: cached.accessToken,
+          refreshToken: cached.refreshToken ?? stored.refreshToken,
+          idToken: cached.idToken ?? stored.idToken,
+          createdAt: cached.createdAt || new Date(nowMs).toISOString(),
+          loginAt: loginAtIso,
+        });
+        await env.SESSION.put(kvKey, resealed, { expirationTtl: SESSION_TTL_SECONDS });
+        const d = await verifyAccessToken(env, cached.accessToken, ip, {
+          isDev,
+          fetchImpl: opts.fetchImpl,
+        });
+        return d.authenticated
+          ? { decision: d, via: 'hub_session', accessToken: cached.accessToken, clearCookie: false }
+          : null;
+      };
+
+      const cachedResult = await applyCachedRefresh();
+      if (cachedResult) return cachedResult;
+
       try {
         const refRes = await safeHubFetch(`${issuer}/oauth2/token`, {
           method: 'POST',
@@ -1288,16 +1659,25 @@ export function createHubAuth(site) {
         if (refRes.ok) {
           const refreshed = await readBoundedJson(refRes, 64 * 1024);
           if (typeof refreshed?.access_token === 'string' && refreshed.access_token) {
-            const sealed = await sealSession(env, kvKey, {
+            const nextSession = {
               accessToken: refreshed.access_token,
               refreshToken:
                 typeof refreshed.refresh_token === 'string'
                   ? refreshed.refresh_token
                   : stored.refreshToken,
+              idToken:
+                typeof refreshed.id_token === 'string' && refreshed.id_token
+                  ? refreshed.id_token
+                  : stored.idToken,
               createdAt: new Date(nowMs).toISOString(),
               loginAt: loginAtIso,
-            });
-            await env.SESSION.put(kvKey, sealed, { expirationTtl: SESSION_TTL_SECONDS });
+            };
+            const sealed = await sealSession(env, kvKey, nextSession);
+            const dedupeSealed = await sealSession(env, dedupeKey, nextSession);
+            await Promise.all([
+              env.SESSION.put(kvKey, sealed, { expirationTtl: SESSION_TTL_SECONDS }),
+              env.SESSION.put(dedupeKey, dedupeSealed, { expirationTtl: 60 }).catch(() => undefined),
+            ]);
             decision = await verifyAccessToken(env, refreshed.access_token, ip, {
               isDev,
               fetchImpl: opts.fetchImpl,
@@ -1311,9 +1691,24 @@ export function createHubAuth(site) {
               };
             }
           }
+        } else {
+          const peerResult = await applyCachedRefresh();
+          if (peerResult) return peerResult;
         }
       } catch (err) {
         console.warn('Refresh rotation failed:', err instanceof Error ? err.message : 'network');
+        const peerResult = await applyCachedRefresh();
+        if (peerResult) return peerResult;
+      }
+    }
+
+    if (needsProactiveRefresh && tokenExp !== null && tokenExp > nowSec) {
+      decision = await verifyAccessToken(env, stored.accessToken, ip, {
+        isDev,
+        fetchImpl: opts.fetchImpl,
+      });
+      if (decision.authenticated) {
+        return { decision, via: 'hub_session', accessToken: stored.accessToken, clearCookie: false };
       }
     }
 
@@ -1360,7 +1755,13 @@ export function createHubAuth(site) {
         (issuer && (env.AUTH_HUB_CLIENT_ID || '').trim() && (env.AUTH_HUB_CLIENT_SECRET || '').trim()) ||
           env.AUTH_HUB,
       );
-    const auth = await getHubAuth(request, env, opts);
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim();
+    const profileHubUrl = normalizeIssuer(env.PROFILE_HUB_URL, isDev) || DEFAULT_PROFILE_HUB_URL;
+    const shouldFetchProfile = opts.includeSiteProfile !== false && !opts.fetchImpl;
+    const [auth, siteProfile] = await Promise.all([
+      getHubAuth(request, env, opts),
+      shouldFetchProfile ? fetchPublicSiteProfile(env, siteSlug, { isDev }) : Promise.resolve(null),
+    ]);
     const csrf = ensureCsrfCookie(request, isDev);
     const cookies = [];
     if (auth.clearCookie) {
@@ -1373,15 +1774,42 @@ export function createHubAuth(site) {
       {
         ok: true,
         configured,
-        siteSlug: (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim(),
+        siteSlug,
         via: auth.via,
         csrfToken: csrf.token,
         hubBaseUrl: issuer || 'https://auth.aisecurity.win',
+        profileHubUrl,
+        siteProfile,
         ...sanitizeDecisionForClient(auth.decision, issuer),
       },
       200,
       {},
       cookies,
+    );
+  }
+
+  async function handleGetSiteProfile(request, env, opts = {}) {
+    const isDev = Boolean(opts.isDev ?? isLocalDevRequest(request));
+    const siteSlug = (env.AUTH_HUB_SITE_SLUG || defaultSiteSlug).trim().toLowerCase();
+    const profileHubUrl = normalizeIssuer(env.PROFILE_HUB_URL, isDev) || DEFAULT_PROFILE_HUB_URL;
+    const siteProfile = await fetchPublicSiteProfile(env, siteSlug, {
+      isDev,
+      fetchImpl: opts.fetchImpl,
+      timeoutMs: opts.timeoutMs,
+    });
+    const extraHeaders = siteProfile ? { 'Cache-Control': 'public, max-age=120' } : {};
+    return jsonResponse(
+      request,
+      {
+        ok: true,
+        source: siteProfile ? 'profilehub.win' : 'fallback',
+        siteSlug,
+        profileHubUrl,
+        profileUrl: `${profileHubUrl}/s/${encodeURIComponent(siteSlug)}`,
+        site: siteProfile,
+      },
+      200,
+      extraHeaders,
     );
   }
 
@@ -1394,12 +1822,16 @@ export function createHubAuth(site) {
     }
 
     const issuer = normalizeIssuer(env.AUTH_HUB_ISSUER, isDev);
+    let idTokenHint = '';
     if (env.SESSION) {
       const sessionToken = parseCookieValue(request.headers.get('Cookie'), names.session);
       if (sessionToken) {
         const kvKey = `hub:sess:${await sha256Hex(sessionToken)}`;
         const raw = await env.SESSION.get(kvKey).catch(() => null);
         const stored = raw ? await openSession(env, kvKey, raw) : null;
+        if (stored && typeof stored.idToken === 'string' && stored.idToken) {
+          idTokenHint = stored.idToken;
+        }
         const clientId = (env.AUTH_HUB_CLIENT_ID || '').trim();
         const clientSecret = (env.AUTH_HUB_CLIENT_SECRET || '').trim();
         if (stored?.refreshToken && issuer && clientId && clientSecret) {
@@ -1423,7 +1855,9 @@ export function createHubAuth(site) {
 
     const origin = new URL(request.url).origin;
     const logoutUrl = issuer
-      ? `${issuer}/oauth2/logout?post_logout_redirect_uri=${encodeURIComponent(`${origin}/?logged_out=1`)}`
+      ? `${issuer}/oauth2/logout?post_logout_redirect_uri=${encodeURIComponent(`${origin}/?logged_out=1`)}${
+          idTokenHint ? `&id_token_hint=${encodeURIComponent(idTokenHint)}` : ''
+        }`
       : '/?logged_out=1';
     const clearCookies = [
       buildCookieHeader(names.session, '', 0, isDev),
@@ -1578,13 +2012,66 @@ export function createHubAuth(site) {
     }
   }
 
+  async function handleBackchannelLogout(request, env, opts = {}) {
+    if (request.method !== 'POST') {
+      return new Response(JSON.stringify({ ok: false, error: 'method_not_allowed' }), {
+        status: 405,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', Allow: 'POST', 'Cache-Control': 'no-store' },
+      });
+    }
+    const ct = (request.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/x-www-form-urlencoded')) {
+      return jsonResponse(request, { ok: false, error: 'unsupported_media_type' }, 415);
+    }
+    const rawBody = await request.text();
+    if (rawBody.length > 16 * 1024) {
+      return jsonResponse(request, { ok: false, error: 'payload_too_large' }, 413);
+    }
+    const params = new URLSearchParams(rawBody);
+    const logoutToken = params.get('logout_token') || '';
+    const issuer = String(env.AUTH_HUB_ISSUER || 'https://auth.aisecurity.win').trim().replace(/\/+$/, '');
+    const clientId = String(env.AUTH_HUB_CLIENT_ID || defaultClientId || '').trim();
+    if (!issuer || !clientId) {
+      return jsonResponse(request, { ok: false, error: 'unconfigured' }, 503);
+    }
+    const check = await verifyBackchannelLogoutToken(
+      logoutToken,
+      { issuer, clientId },
+      opts,
+    );
+    if (!check.ok) {
+      return jsonResponse(request, { ok: false, error: check.error }, 400);
+    }
+    const nowMs = opts.nowMs || Date.now();
+    const jtiHash = await sha256Hex(check.jti);
+    const jtiKey = `bcl:jti:${jtiHash}`;
+    if (env.SESSION && typeof env.SESSION.get === 'function' && typeof env.SESSION.put === 'function') {
+      const seen = await env.SESSION.get(jtiKey);
+      if (seen) return jsonResponse(request, { ok: false, error: 'replayed_jti' }, 400);
+      await env.SESSION.put(jtiKey, '1', { expirationTtl: 300 });
+      if (check.sub) {
+        const subHash = await sha256Hex(check.sub);
+        await env.SESSION.put(`bcl:sub:${subHash}`, String(Math.floor(nowMs / 1000)), { expirationTtl: 3600 });
+      }
+    } else {
+      pruneBclJtiSeen(nowMs);
+      if (bclJtiSeen.has(jtiKey) && bclJtiSeen.get(jtiKey) > nowMs) {
+        return jsonResponse(request, { ok: false, error: 'replayed_jti' }, 400);
+      }
+      bclJtiSeen.set(jtiKey, nowMs + 300 * 1000);
+    }
+    return jsonResponse(request, { ok: true }, 200);
+  }
+
   return {
     cookieNames,
     startHubLogin,
     handleHubCallback,
     getHubAuth,
     handleGetAuthMe,
+    handleGetSiteProfile,
     handleHubLogout,
+    handleBackchannelLogout,
     handleGetUserConfig,
     handlePutUserConfig,
     handleRestoreUserConfig,

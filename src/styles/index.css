@@ -10,6 +10,11 @@
   --transition-smooth: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+html {
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
 * {
   -webkit-font-smoothing: antialiased;
 }
@@ -18,11 +23,23 @@ body {
   background-color: var(--color-onyx);
   color: var(--color-text-vibrant);
   font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.55;
+  letter-spacing: normal;
+  word-spacing: normal;
+  overflow-wrap: break-word;
   overflow-x: hidden;
 }
 
 h1, h2, h3 {
   font-family: 'Outfit', system-ui, sans-serif;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-wrap: balance;
+}
+
+p {
+  word-spacing: normal;
+  text-wrap: pretty;
 }
 
 ::-webkit-scrollbar {

@@ -48,6 +48,39 @@ export function getHubRegisterUrl(hubBase = 'https://auth.aisecurity.win', siteS
   return `${base}/register`;
 }
 
+export function getProfileHubSiteUrl(profileHubUrl = 'https://profilehub.win', siteSlug = '') {
+  const base = String(profileHubUrl || 'https://profilehub.win').replace(/\/+$/, '');
+  const slug = String(siteSlug || '').trim().toLowerCase();
+  if (slug && /^[a-z0-9][a-z0-9-]{0,48}$/.test(slug)) {
+    return `${base}/s/${encodeURIComponent(slug)}`;
+  }
+  return base;
+}
+
+export function getProfileHubUserUrl(profileHubUrl = 'https://profilehub.win', username = '') {
+  const base = String(profileHubUrl || 'https://profilehub.win').replace(/\/+$/, '');
+  const clean = String(username || '').trim().toLowerCase();
+  if (clean && /^[a-z0-9][a-z0-9_-]{1,29}$/.test(clean)) {
+    return `${base}/u/${encodeURIComponent(clean)}`;
+  }
+  return base;
+}
+
+export async function fetchSiteProfile(fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl('/api/auth/site-profile', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.site || null;
+  } catch (err) {
+    return err ? null : null;
+  }
+}
+
 const DEFAULT_AUTH_STATE = {
   configured: false,
   siteSlug: '',
@@ -55,6 +88,8 @@ const DEFAULT_AUTH_STATE = {
   via: 'none',
   csrfToken: '',
   hubBaseUrl: 'https://auth.aisecurity.win',
+  profileHubUrl: 'https://profilehub.win',
+  siteProfile: null,
   user: null,
   profile: null,
   siteRole: null,
